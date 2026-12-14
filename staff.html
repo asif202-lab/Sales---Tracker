@@ -106,7 +106,7 @@
       const e = achMap[dd.date];
       if (!a || !e) return;
       shifts++;
-      tSales += (dd.per && dd.per.sales) || 0;
+      tSales += ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
       aSales += (e.ala || 0) + (e.reg || 0) * ((dd.targets && dd.targets.regPrice) || 0) + (e.addOn || 0) * ((dd.targets && dd.targets.addOnPrice) || 0);
       tRev += a.reviewTarget || 0;
       aRev += e.reviews || 0;
@@ -189,7 +189,8 @@
   }
 
   function shiftCard(d, dd, a, e){
-    const t = dd.targets || {}, p = dd.per || {};
+    const t = dd.targets || {}, p = a.share || dd.per || {};
+    const stn = (a.stations && a.stations.length) ? a.stations.join(' + ') : (a.station || '');
     const label = d === TODAY ? 'Today' : 'Yesterday <span class="tag">not submitted yet</span>';
     const v = k => (e && e[k] != null ? e[k] : '');
     let done = '';
@@ -199,7 +200,7 @@
       done = '<p class="ok">Saved. Sales ' + pctText(sp) + ' &middot; Reviews ' + pctText(rp) + '</p>';
     }
     return '<div class="card" id="shift-' + d + '">'
-      + '<p class="station">' + label + (a.station ? ' &middot; ' + esc(a.station) : '') + '</p>'
+      + '<p class="station">' + label + (stn ? ' &middot; ' + esc(stn) : '') + '</p>'
       + '<div class="kv"><span>Your sales target</span><b>' + fmtAED(p.sales) + '</b></div>'
       + '<div class="kv"><span>A la carte</span><b>' + fmtAED(p.ala) + '</b></div>'
       + '<div class="kv"><span>Regular promo</span><b>' + (p.reg || 0) + ' pcs</b></div>'
@@ -258,6 +259,8 @@
       const month = d.slice(0, 7);
       const key = achKey(S.staffId, month);
       // read the latest copy first so one entry never overwrites another day's entry
+      // permanent copy of every submission, kept even if the person later updates their numbers
+      await setKey('staffhist_sub_' + OUTLET + '_' + S.staffId + '_' + d + '_' + Date.now(), JSON.stringify({ staffId: S.staffId, name: a.name, date: d, entry }));
       const cur = (await getJSON(key)) || {};
       cur[d] = entry;
       await setKey(key, JSON.stringify(cur));
