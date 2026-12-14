@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: safety-v100)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v102)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -315,7 +315,7 @@
     const snap = await getDocs(collection(db, KV));
     const result = {};
     snap.forEach(d => {
-      if (d.id.indexOf('archivedrows_') !== 0 && d.id.indexOf('snap_') !== 0) result[d.id] = d.data().value;
+      if (d.id.indexOf('archivedrows_') !== 0 && d.id.indexOf('snap_') !== 0 && d.id.indexOf('staff') !== 0) result[d.id] = d.data().value;
     });
     return result;
   };
@@ -836,6 +836,278 @@
       await window.fsSet(key, val);
     }catch(e){}
   }
+
+
+  // ======================= Staff tracker (trial - SBDG only) =======================
+  // Supervisor side: keep a staff list, choose who works a day, and split that day's target
+  // equally between them. Staff open staff.html, see their share and enter their results.
+  // Everything lives under its own staff* keys, so nothing here touches the main tracker's
+  // daily rows, targets or totals.
+  const STAFF_TRIAL_KEYS = ['outlet3'];
+  function isStaffTrial(def){
+    if (STAFF_TRIAL_KEYS.includes(def.storageKey)) return true;
+    try{
+      const n = ((state[def.id] && state[def.id].settings && state[def.id].settings.outletName) || '').toLowerCase();
+      return /sb\s*dg|pavilion/.test(n);
+    }catch(e){ return false; }
+  }
+  const staffUI = {};
+  const staffEsc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const staffDayKey = (def, d) => 'staffday_'+def.storageKey+'_'+d;
+  async function staffReadJSON(key){ const raw = await window.fsGetFresh(key); return raw ? JSON.parse(raw) : null; } // throws if the read fails
+
+  // The day's targets, worked out by the tracker's own engine for that date.
+  function staffDayTargets(def, dateStr){
+    const st = state[def.id], s = st.settings;
+    if (def.kind !== 'simple') return null;
+    if (st.currentMonthKey !== dateStr.slice(0,7)) return null;
+    const i = parseInt(dateStr.slice(8,10),10) - 1;
+    const row = st.rows[i];
+    if (!row || row.notInMonth) return null;
+    const c = computeDaySimple(s, st.rows, i);
+    const fin = v => (isFinite(v) && v > 0) ? v : 0;
+    return { sales: fin(c.todaysTarget), ala: fin(c.todaysTarget * alacartePctSimple(s)),
+      reg: fin(c.regTargetPcsTotal), addOn: fin(c.addOnTargetPcsTotal),
+      regPrice: s.regularPrice, addOnPrice: s.addOnPrice, weekend: !!row.weekend };
+  }
+  function staffSplit(t, n){
+    n = Math.max(n,1);
+    return { sales: Math.round(t.sales/n), ala: Math.round(t.ala/n), reg: Math.round(t.reg/n), addOn: Math.round(t.addOn/n) };
+  }
+  // Month-to-date: only shifts the staff member has actually submitted count.
+  function staffPerformance(dayDocs, achMap, staffId){
+    let tS=0, aS=0, tR=0, aR=0, shifts=0;
+    dayDocs.forEach(dd=>{
+      const a = (dd.assigned||[]).find(x=>x.id===staffId), e = achMap[dd.date];
+      if (!a || !e) return;
+      shifts++;
+      tS += (dd.per && dd.per.sales) || 0;
+      aS += (e.ala||0) + (e.reg||0)*((dd.targets && dd.targets.regPrice)||0) + (e.addOn||0)*((dd.targets && dd.targets.addOnPrice)||0);
+      tR += a.reviewTarget || 0;
+      aR += e.reviews || 0;
+    });
+    return { shifts, salesPct: tS ? aS/tS : null, revPct: tR ? aR/tR : null };
+  }
+  const staffColour = p => p==null ? '#8a8780' : (p < 0.8 ? '#c0392b' : (p < 0.9 ? '#c28a00' : '#2e7d32'));
+  const staffBadge = p => `<span style="display:inline-block;min-width:48px;padding:2px 9px;border-radius:999px;font-weight:700;color:#fff;background:${staffColour(p)}">${p==null?'-':Math.round(p*100)+'%'}</span>`;
+
+  async function loadStaffPanel(def){
+    const ui = staffUI[def.id];
+    ui.loading = true; ui.error = null;
+    renderStaffPanel(def);
+    try{
+      ui.roster = (await staffReadJSON('staffroster_'+def.storageKey)) || [];
+      ui.stations = (await staffReadJSON('staffstations_'+def.storageKey)) || [];
+      ui.dayDoc = await staffReadJSON(staffDayKey(def, ui.date));
+      // who has opened their targets for this day (one small record per person, written by the staff page)
+      ui.seen = {};
+      const seenKeys = await window.fsListKeysWithPrefix('staffseen_'+def.storageKey+'_'+ui.date+'_');
+      (await Promise.all(seenKeys.map(staffReadJSON))).filter(Boolean).forEach(x => { if (x.staffId) ui.seen[x.staffId] = x; });
+      const month = ui.date.slice(0,7);
+      const keys = await window.fsListKeysWithPrefix('staffday_'+def.storageKey+'_'+month);
+      ui.monthDays = (await Promise.all(keys.map(staffReadJSON))).filter(Boolean);
+      const ids = new Set();
+      ui.monthDays.forEach(dd => (dd.assigned||[]).forEach(a => ids.add(a.id)));
+      ui.achBy = {};
+      await Promise.all([...ids].map(async id => { ui.achBy[id] = (await staffReadJSON('staffach_'+def.storageKey+'_'+id+'_'+month)) || {}; }));
+      ui.draft = { sel:{}, station:{}, rev:{} };
+      if (ui.dayDoc) (ui.dayDoc.assigned||[]).forEach(a => { ui.draft.sel[a.id]=true; ui.draft.station[a.id]=a.station||''; ui.draft.rev[a.id]=a.reviewTarget; });
+      ui.loaded = true;
+    }catch(e){
+      console.error('Staff panel load failed', e);
+      ui.error = 'Could not load staff data. Check the connection and press Refresh.';
+    }
+    ui.loading = false;
+    renderStaffPanel(def);
+  }
+
+  // which = 'roster' (staff names) or 'stations'. Removing only hides an entry; nothing already saved is lost.
+  async function staffRosterChange(def, fn, which){
+    which = which || 'roster';
+    const ui = staffUI[def.id];
+    try{
+      const key = (which === 'stations' ? 'staffstations_' : 'staffroster_')+def.storageKey;
+      const list = (await staffReadJSON(key)) || [];
+      const err = fn(list);
+      if (err){ ui.msg = err; renderStaffPanel(def); return; }
+      await window.fsSet(key, JSON.stringify(list));
+      ui[which] = list; ui.msg = '';
+    }catch(e){ ui.msg = 'Could not save the '+(which === 'stations' ? 'station' : 'staff')+' list. Try again.'; }
+    renderStaffPanel(def);
+  }
+
+  async function saveStaffAssignment(def, recalc){
+    const ui = staffUI[def.id];
+    const active = ui.roster.filter(r => r.active !== false);
+    const picked = active.filter(r => ui.draft.sel[r.id]);
+    if (!picked.length){ ui.msg = 'Tick at least one staff member.'; renderStaffPanel(def); return; }
+    const targets = (ui.dayDoc && ui.dayDoc.targets && !recalc) ? ui.dayDoc.targets : staffDayTargets(def, ui.date);
+    if (!targets){ ui.msg = 'Targets can only be worked out for a day in the month the tracker is showing.'; renderStaffPanel(def); return; }
+    // never drop someone who has already handed in their numbers for this day
+    if (ui.dayDoc){
+      const dropped = (ui.dayDoc.assigned||[]).filter(a => !ui.draft.sel[a.id] && ui.achBy[a.id] && ui.achBy[a.id][ui.date]);
+      if (dropped.length){ ui.msg = dropped.map(d=>d.name).join(', ')+' already submitted for this day, so they stay on the list.'; renderStaffPanel(def); return; }
+    }
+    const doc = {
+      date: ui.date, monthKey: ui.date.slice(0,7), targets,
+      per: staffSplit(targets, picked.length),
+      assigned: picked.map(r => ({ id:r.id, name:r.name, station:(ui.draft.station[r.id]||'').trim(), reviewTarget: Math.max(parseInt(ui.draft.rev[r.id],10)||0,0) })),
+      savedAt: new Date().toISOString()
+    };
+    try{
+      const key = staffDayKey(def, ui.date);
+      await window.fsSet(key, JSON.stringify(doc));
+      const back = await staffReadJSON(key);
+      if (!back || back.savedAt !== doc.savedAt) throw new Error('verify failed');
+      ui.msg = 'Saved. Staff can now open their link.';
+    }catch(e){ ui.msg = 'Could not save the assignment. Try again.'; renderStaffPanel(def); return; }
+    await loadStaffPanel(def);
+  }
+
+  function renderStaffPanel(def){
+    const el = document.getElementById('bst-staff-panel-'+def.id);
+    if (!el) return;
+    let ui = staffUI[def.id];
+    if (!ui){
+      ui = staffUI[def.id] = { date: ymdLocal(), roster:[], stations:[], seen:{}, dayDoc:null, monthDays:[], achBy:{}, draft:{sel:{},station:{},rev:{}}, loaded:false, loading:false, error:null, msg:'' };
+      loadStaffPanel(def);
+      return;
+    }
+    if (def.kind !== 'simple'){ el.innerHTML = '<div class="bst-title">Staff tracker (trial)</div><p class="bst-note">Not available for this outlet format.</p>'; return; }
+    const link = new URL('staff.html?o='+def.storageKey, location.href).href;
+    const active = ui.roster.filter(r => r.active !== false);
+    const picked = active.filter(r => ui.draft.sel[r.id]);
+    const live = staffDayTargets(def, ui.date);
+    const t = (ui.dayDoc && ui.dayDoc.targets) ? ui.dayDoc.targets : live;
+    const split = t ? staffSplit(t, picked.length || 1) : null;
+    const aed = v => fmtAED(v);
+
+    const chips = active.length ? active.map(r => `<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border,#e1e0d9);border-radius:999px;margin:0 6px 6px 0;font-size:13px">${staffEsc(r.name)} <a href="#" data-sact="remove" data-id="${staffEsc(r.id)}" title="Remove from list (past results are kept)" style="text-decoration:none;color:#a32d2d">&times;</a></span>`).join('') : '<span class="bst-note" style="margin:0">No staff added yet.</span>';
+
+    const activeStations = (ui.stations||[]).filter(x => x.active !== false);
+    const stationOpts = cur => {
+      const names = activeStations.map(x => x.name);
+      if (cur && !names.includes(cur)) names.push(cur); // keep a station that was removed from the list but is already assigned
+      return '<option value="">- none -</option>' + names.map(n => `<option value="${staffEsc(n)}" ${n===cur?'selected':''}>${staffEsc(n)}</option>`).join('');
+    };
+    const stationChips = activeStations.length ? activeStations.map(x => `<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border,#e1e0d9);border-radius:999px;margin:0 6px 6px 0;font-size:13px">${staffEsc(x.name)} <a href="#" data-sact="removestation" data-id="${staffEsc(x.id)}" title="Remove from list (past days keep their station)" style="text-decoration:none;color:#a32d2d">&times;</a></span>`).join('') : '<span class="bst-note" style="margin:0">No stations added yet.</span>';
+    const assignRows = active.map(r => {
+      const on = !!ui.draft.sel[r.id];
+      return `<tr><td><input type="checkbox" data-sact="tick" data-id="${staffEsc(r.id)}" ${on?'checked':''}></td>
+        <td style="text-align:left">${staffEsc(r.name)}</td>
+        <td><select data-sact="station" data-id="${staffEsc(r.id)}" style="width:140px" ${on?'':'disabled'}>${stationOpts(ui.draft.station[r.id]||'')}</select></td>
+        <td><input type="number" min="0" data-sact="rev" data-id="${staffEsc(r.id)}" value="${ui.draft.rev[r.id]==null?'':staffEsc(ui.draft.rev[r.id])}" placeholder="0" style="width:64px" ${on?'':'disabled'}></td>
+        <td>${on&&split?aed(split.sales):'-'}</td><td>${on&&split?aed(split.ala):'-'}</td><td>${on&&split?split.reg:'-'}</td><td>${on&&split?split.addOn:'-'}</td></tr>`;
+    }).join('');
+
+    let results = '';
+    if (ui.dayDoc && (ui.dayDoc.assigned||[]).length){
+      const dd = ui.dayDoc;
+      const rr = dd.assigned.map(a => {
+        const e = (ui.achBy[a.id]||{})[dd.date];
+        const sales = e ? (e.ala||0) + (e.reg||0)*(dd.targets.regPrice||0) + (e.addOn||0)*(dd.targets.addOnPrice||0) : null;
+        const sp = (e && dd.per.sales) ? sales/dd.per.sales : null, rp = (e && a.reviewTarget) ? (e.reviews||0)/a.reviewTarget : null;
+        const mtd = staffPerformance(ui.monthDays, ui.achBy[a.id]||{}, a.id);
+        const sn = ui.seen[a.id];
+        const opened = sn ? `<span style="color:#2e7d32;font-weight:600">&#10003; ${staffEsc(new Date(sn.at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}))}</span>` : '<span style="color:#c0392b;font-weight:600">Not opened</span>';
+        return `<tr><td style="text-align:left;font-weight:600">${staffEsc(a.name)}</td><td>${opened}</td><td>${staffEsc(a.station||'-')}</td>
+          <td>${aed(dd.per.sales)}</td><td>${e?aed(sales):'<span class="bst-note" style="margin:0">Not submitted</span>'}</td><td>${e?staffBadge(sp):'-'}</td>
+          <td>${a.reviewTarget||0}</td><td>${e?(e.reviews||0):'-'}</td><td>${e?staffBadge(rp):'-'}</td>
+          <td>${staffBadge(mtd.salesPct)} <span class="bst-note" style="margin:0">sales</span><br>${staffBadge(mtd.revPct)} <span class="bst-note" style="margin:0">reviews</span></td></tr>`;
+      }).join('');
+      const notOpened = dd.assigned.filter(a => !ui.seen[a.id]);
+      const openedLine = notOpened.length
+        ? `<p style="margin:0 0 .5rem;font-weight:600;color:#c0392b">${dd.assigned.length-notOpened.length} of ${dd.assigned.length} have opened their targets. Not yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>`
+        : `<p style="margin:0 0 .5rem;font-weight:600;color:#2e7d32">All ${dd.assigned.length} have opened their targets.</p>`;
+      results = `<div class="bst-title" style="margin-top:1.25rem">Target breakdown by staff - ${staffEsc(dd.date)}</div>
+        ${openedLine}
+        <p class="bst-note" style="margin-top:-.5rem">Targets are the day's tracker targets split equally. Achieved comes from what each person enters on their staff link. Month-to-date counts submitted shifts only (red below 80%, yellow 80-89%, green 90%+).</p>
+        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Opened target</th><th>Station</th><th>Sales target</th><th>Sales achieved</th><th>Sales %</th><th>Review target</th><th>Reviews</th><th>Reviews %</th><th>Month to date</th></tr></thead><tbody>${rr}</tbody></table></div>`;
+    }
+
+    const frozenNote = ui.dayDoc ? `Targets for this day were fixed when you saved at ${new Date(ui.dayDoc.savedAt).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}. <a href="#" data-sact="recalc">Recalculate from the tracker</a>` : 'Targets update from the tracker until you save.';
+    el.innerHTML = `
+      <div class="bst-title">Staff tracker (trial) <button class="bst-btn" data-sact="refresh" style="margin-left:8px;padding:3px 12px">Refresh</button></div>
+      <p class="bst-note" style="margin-top:-.5rem">Staff open their own link, pick their name and see their station and share of today's target. Their entries stay in this staff tracker only. The main tracker numbers are still entered by you in the daily table.</p>
+      <div class="bst-flex" style="gap:8px;margin-bottom:.75rem;align-items:center"><span class="bst-note" style="margin:0">Staff link</span><input type="text" readonly value="${staffEsc(link)}" style="flex:1;min-width:200px;font-size:12px"><button class="bst-btn" data-sact="copy">Copy</button></div>
+      ${ui.error ? `<p class="bst-bad" style="font-weight:600">${staffEsc(ui.error)}</p>` : ''}
+      ${ui.loading ? '<p class="bst-note">Loading...</p>' : ''}
+      <div class="bst-title" style="font-size:14px">Staff list</div>
+      <div style="margin-bottom:.5rem">${chips}</div>
+      <div class="bst-flex" style="gap:8px;margin-bottom:1rem"><input type="text" id="bst-staff-new-${def.id}" placeholder="Add a staff name" style="width:200px"><button class="bst-btn" data-sact="add">Add</button></div>
+      <div class="bst-title" style="font-size:14px">Stations</div>
+      <div style="margin-bottom:.5rem">${stationChips}</div>
+      <div class="bst-flex" style="gap:8px;margin-bottom:1rem"><input type="text" id="bst-station-new-${def.id}" placeholder="Add a station (e.g. Floor 1, Bar)" style="width:240px"><button class="bst-btn" data-sact="addstation">Add</button></div>
+      <div class="bst-title" style="font-size:14px">Today's assignment</div>
+      <div class="bst-flex" style="gap:8px;align-items:center;margin-bottom:.5rem"><span class="bst-note" style="margin:0">Date</span><input type="date" id="bst-staff-date-${def.id}" value="${staffEsc(ui.date)}"></div>
+      ${t ? `<div class="bst-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:.5rem">
+        <div class="bst-metric"><p class="bst-metric-label">Day sales target</p><p class="bst-metric-val">${aed(t.sales)}</p></div>
+        <div class="bst-metric"><p class="bst-metric-label">A la carte</p><p class="bst-metric-val">${aed(t.ala)}</p></div>
+        <div class="bst-metric"><p class="bst-metric-label">Regular promo</p><p class="bst-metric-val">${t.reg} pcs</p></div>
+        <div class="bst-metric"><p class="bst-metric-label">Add On promo</p><p class="bst-metric-val">${t.addOn} pcs</p></div></div>
+        <p class="bst-note" style="margin-top:0">${frozenNote}</p>` : '<p class="bst-note">Targets can only be worked out for a day in the month the tracker is showing.</p>'}
+      <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Working</th><th style="text-align:left">Name</th><th>Station</th><th>Review target</th><th>Sales target</th><th>A la carte</th><th>Regular (pcs)</th><th>Add On (pcs)</th></tr></thead><tbody>${assignRows || '<tr><td colspan="8" class="bst-note">Add staff names above first.</td></tr>'}</tbody></table></div>
+      <div class="bst-flex" style="gap:10px;align-items:center;margin-top:.75rem"><button class="bst-btn" data-sact="save" ${(!t||!picked.length)?'disabled':''}>Save assignment</button><span class="bst-note" style="margin:0">${staffEsc(ui.msg||'')}</span></div>
+      ${results}`;
+
+    el.onclick = ev => {
+      const a = ev.target.closest('[data-sact]');
+      if (!a) return;
+      const act = a.dataset.sact;
+      if (act === 'tick' || act === 'station' || act === 'rev') return; // handled by change/input below
+      ev.preventDefault();
+      if (act === 'refresh') loadStaffPanel(def);
+      else if (act === 'copy'){ try{ navigator.clipboard.writeText(link); ui.msg = 'Link copied.'; }catch(e){ ui.msg = 'Select the link and copy it.'; } renderStaffPanel(def); }
+      else if (act === 'add'){
+        const inp = document.getElementById('bst-staff-new-'+def.id);
+        const name = (inp.value||'').trim();
+        if (!name) return;
+        staffRosterChange(def, roster => {
+          if (roster.some(r => r.active !== false && r.name.toLowerCase() === name.toLowerCase())) return 'That name is already on the list.';
+          roster.push({ id: 's'+Date.now().toString(36)+Math.random().toString(36).slice(2,5), name, active:true });
+        });
+      }
+      else if (act === 'remove'){
+        const id = a.dataset.id;
+        staffRosterChange(def, roster => { const r = roster.find(x => x.id === id); if (r) r.active = false; });
+        delete ui.draft.sel[id];
+      }
+      else if (act === 'addstation'){
+        const inp = document.getElementById('bst-station-new-'+def.id);
+        const name = (inp.value||'').trim();
+        if (!name) return;
+        staffRosterChange(def, list => {
+          if (list.some(x => x.active !== false && x.name.toLowerCase() === name.toLowerCase())) return 'That station is already on the list.';
+          list.push({ id: 'st'+Date.now().toString(36)+Math.random().toString(36).slice(2,5), name, active:true });
+        }, 'stations');
+      }
+      else if (act === 'removestation'){
+        const id = a.dataset.id;
+        staffRosterChange(def, list => { const x = list.find(y => y.id === id); if (x) x.active = false; }, 'stations');
+      }
+      else if (act === 'remind'){
+        const names = ((ui.dayDoc && ui.dayDoc.assigned)||[]).filter(x => !ui.seen[x.id]).map(x => x.name).join(', ');
+        const msg = 'Please open your staff link now and check your station and target for today: '+link+(names ? ' ('+names+')' : '');
+        try{ navigator.clipboard.writeText(msg); ui.msg = 'Reminder message copied.'; }catch(e){ ui.msg = 'Could not copy. Select and copy the link instead.'; }
+        renderStaffPanel(def);
+      }
+      else if (act === 'save') saveStaffAssignment(def, false);
+      else if (act === 'recalc'){ if (confirm('Recalculate this day\'s targets from the tracker now? Staff will see the new numbers.')) saveStaffAssignment(def, true); }
+    };
+    el.onchange = ev => {
+      const a = ev.target.closest('[data-sact]');
+      if (a && a.dataset.sact === 'tick'){ ui.draft.sel[a.dataset.id] = a.checked; if (!a.checked){ /* keep typed station/review in draft */ } renderStaffPanel(def); }
+      else if (a && a.dataset.sact === 'station'){ ui.draft.station[a.dataset.id] = a.value; }
+      else if (ev.target.id === 'bst-staff-date-'+def.id){ if (ev.target.value){ ui.date = ev.target.value; loadStaffPanel(def); } }
+    };
+    el.oninput = ev => {
+      const a = ev.target.closest('[data-sact]');
+      if (!a) return;
+      if (a.dataset.sact === 'station') ui.draft.station[a.dataset.id] = a.value;
+      else if (a.dataset.sact === 'rev') ui.draft.rev[a.dataset.id] = a.value;
+    };
+  }
+  // =================================================================================
 
   async function loadOutlet(def){
     try{
@@ -4029,6 +4301,7 @@
           <tbody id="bst-wdwe-body-${def.id}"></tbody>
         </table>
       </div>
+      ${isStaffTrial(def) ? `<div class="bst-card" id="bst-staff-panel-${def.id}"></div>` : ''}
       <div class="bst-card">
         <div class="bst-title">Fill this every day</div>
         <p class="bst-note" style="margin-top:-.5rem;margin-bottom:.75rem">Weekend is set automatically from the calendar (Friday, Saturday, Sunday) and can't be changed here. ${def.kind === 'simple' ? 'Both Regular and Add On promo counts can be entered on any day.' : (def.kind === 'trd' ? 'Weekday Promo is only enterable on Weekday rows, Weekend Promo only on Weekend rows - Summer Swirls can be entered any day.' : 'Achieved Premium is only enterable on Weekend rows.')}</p>
@@ -4199,6 +4472,7 @@
       safe(renderOutletTotals);
       safe(renderOutletGlance);
       safe(renderOutletCategories);
+      safe(renderStaffPanel);
       safe(renderOutletDaily);
     });
     document.querySelectorAll('.bst-tab').forEach(t=>t.classList.toggle('active', t.dataset.view===currentView));
