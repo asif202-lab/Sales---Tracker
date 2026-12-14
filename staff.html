@@ -98,14 +98,10 @@
   const dayKey = d => 'staffday_' + OUTLET + '_' + d;
   const achKey = (staffId, month) => 'staffach_' + OUTLET + '_' + staffId + '_' + month;
 
+  // What a person typed as their total sales (AED, incl. VAT, as on the POS). Older entries had 3 fields.
+  const entrySales = (dd, e) => e.sales != null ? (+e.sales || 0)
+    : (e.ala || 0) + ((e.reg || 0) * ((dd.targets && dd.targets.regPrice) || 0) + (e.addOn || 0) * ((dd.targets && dd.targets.addOnPrice) || 0)) * 1.05;
   // Month-to-date performance: only shifts the staff member has actually submitted are counted.
-  // Per-person piece targets are rounded, so someone who met every category can sit a few AED under the total;
-  // when every category with a target is met, the total counts as met.
-  function allMet(share, e){
-    share = share || {};
-    const chk = [[e.ala || 0, share.ala], [e.reg || 0, share.reg], [e.addOn || 0, share.addOn]].filter(x => x[1] > 0);
-    return chk.length > 0 && chk.every(x => x[0] >= x[1]);
-  }
   function performance(dayDocs, achMap, staffId){
     let tSales = 0, aSales = 0, tRev = 0, aRev = 0, shifts = 0;
     dayDocs.forEach(dd => {
@@ -114,10 +110,8 @@
       if (!a || !e) return;
       shifts++;
       const mineS = ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
-      let dayAch = (e.ala || 0) + (e.reg || 0) * ((dd.targets && dd.targets.regPrice) || 0) + (e.addOn || 0) * ((dd.targets && dd.targets.addOnPrice) || 0);
-      if (allMet(a.share || dd.per, e)) dayAch = Math.max(dayAch, mineS);
       tSales += mineS;
-      aSales += dayAch;
+      aSales += entrySales(dd, e);
       tRev += a.reviewTarget || 0;
       aRev += e.reviews || 0;
     });
@@ -205,21 +199,16 @@
     const v = k => (e && e[k] != null ? e[k] : '');
     let done = '';
     if (e){
-      const sales = (e.ala || 0) + (e.reg || 0) * (t.regPrice || 0) + (e.addOn || 0) * (t.addOnPrice || 0);
+      const sales = entrySales(dd, e);
       const vs = (ach, tg, aed) => !(tg > 0) ? '-' : (ach >= tg ? 'target achieved' : (aed ? 'AED ' + Math.max(1, Math.round(tg - ach)).toLocaleString('en-US') : Math.max(1, Math.ceil(tg - ach - 1e-9))) + ' short');
-      done = '<p class="ok">Saved. Sales: ' + vs(allMet(p, e) ? Math.max(sales, p.sales || 0) : sales, p.sales, true) + ' &middot; Reviews: ' + vs(e.reviews || 0, a.reviewTarget, false) + '</p>';
+      done = '<p class="ok">Saved. Sales: ' + vs(sales, p.sales, true) + ' &middot; Reviews: ' + vs(e.reviews || 0, a.reviewTarget, false) + '</p>';
     }
     return '<div class="card" id="shift-' + d + '">'
       + '<p class="station">' + label + (stn ? ' &middot; ' + esc(stn) : '') + '</p>'
-      + '<div class="kv"><span>Your sales target</span><b>' + fmtAED(p.sales) + '</b></div>'
-      + '<div class="kv"><span>A la carte</span><b>' + fmtAED(p.ala) + '</b></div>'
-      + '<div class="kv"><span>Regular promo</span><b>' + (p.reg || 0) + ' pcs</b></div>'
-      + '<div class="kv"><span>Add On promo</span><b>' + (p.addOn || 0) + ' pcs</b></div>'
+      + '<div class="kv"><span>Your sales target (incl. VAT)</span><b>' + fmtAED(p.sales) + '</b></div>'
       + '<div class="kv"><span>Google reviews</span><b>' + (a.reviewTarget || 0) + '</b></div>'
       + '<p class="note" style="margin:14px 0 8px;text-align:left"><b>End of shift - enter what you achieved</b></p>'
-      + '<div class="field"><label>A la carte sales (AED)</label><input type="number" min="0" inputmode="decimal" id="ala-' + d + '" value="' + esc(v('ala')) + '"></div>'
-      + '<div class="field"><label>Regular promo (pcs)</label><input type="number" min="0" inputmode="numeric" id="reg-' + d + '" value="' + esc(v('reg')) + '"></div>'
-      + '<div class="field"><label>Add On promo (pcs)</label><input type="number" min="0" inputmode="numeric" id="addOn-' + d + '" value="' + esc(v('addOn')) + '"></div>'
+      + '<div class="field"><label>Total sales (AED, incl. VAT)</label><input type="number" min="0" inputmode="decimal" id="sales-' + d + '" value="' + esc(e ? Math.round(entrySales(dd, e)) : '') + '"></div>'
       + '<div class="field"><label>Google reviews</label><input type="number" min="0" inputmode="numeric" id="rev-' + d + '" value="' + esc(v('reviews')) + '"></div>'
       + '<button data-shift="' + d + '">' + (e ? 'Update my numbers' : 'Submit') + '</button>'
       + '<div id="msg-' + d + '">' + done + '</div></div>';
@@ -259,9 +248,7 @@
     if (!a) return;
     btn.disabled = true; msg.innerHTML = '';
     const entry = {
-      ala: num(document.getElementById('ala-' + d).value),
-      reg: Math.round(num(document.getElementById('reg-' + d).value)),
-      addOn: Math.round(num(document.getElementById('addOn-' + d).value)),
+      sales: num(document.getElementById('sales-' + d).value),
       reviews: Math.round(num(document.getElementById('rev-' + d).value)),
       at: new Date().toISOString()
     };
