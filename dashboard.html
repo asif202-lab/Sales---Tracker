@@ -315,7 +315,7 @@
     const snap = await getDocs(collection(db, KV));
     const result = {};
     snap.forEach(d => {
-      if (d.id.indexOf('archivedrows_') !== 0 && d.id.indexOf('snap_') !== 0) result[d.id] = d.data().value;
+      if (d.id.indexOf('archivedrows_') !== 0 && d.id.indexOf('snap_') !== 0 && d.id.indexOf('staff') !== 0) result[d.id] = d.data().value;
     });
     return result;
   };
