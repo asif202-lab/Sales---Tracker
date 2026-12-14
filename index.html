@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v107)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v108)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -1121,46 +1121,22 @@
         const hm = iso => new Date(iso).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
         followUp = `<div style="border:1px solid #c0392b;background:#fdecea;color:#7a1d14;border-radius:8px;padding:10px 12px;margin:0 0 .75rem"><b>No sales entry yet - ${missing.length} of ${dd.assigned.length} (${staffEsc(dd.date)}):</b> ${missing.map(a => staffEsc(a.name)+' <span style="font-weight:400">('+(ui.seen[a.id] ? 'opened '+staffEsc(hm(ui.seen[a.id].at)) : 'has not opened')+')</span>').join(', ')}. Ask them to enter their numbers. <a href="#" data-sact="chase">Copy follow-up message</a></div>`;
       }
-      const rr = dd.assigned.map(a => {
-        const e = entryOf(a), mine = a.share || dd.per, sc = staffScore(dd, a, e);
-        const mtd = staffPerformance(ui.monthDays, ui.achBy[a.id]||{}, a.id);
-        const sn = ui.seen[a.id];
-        const opened = sn ? `<span style="color:#2e7d32;font-weight:600">&#10003; ${staffEsc(new Date(sn.at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}))}</span>` : '<span style="color:#c0392b;font-weight:600">Not opened</span>';
-        const bg = e ? '' : ' style="background:#fdecea"';
-        return `<tr${bg}><td style="text-align:left;font-weight:600">${staffEsc(a.name)}</td><td>${opened}</td><td>${staffEsc(staffStns(a).join(', ')||'-')}</td>
-          <td>${aed(mine.sales)}</td><td>${e ? staffVs(sc.sales, mine.sales, 'aed', sc.byKey.sales.g) : '<span style="color:#c0392b;font-weight:700">No entry - follow up</span>'}</td>
-          <td>${a.reviewTarget||0}</td><td>${e ? staffVs(e.reviews||0, a.reviewTarget||0, 'rev') : '-'}</td>
-          <td>${mtd.shifts ? 'Sales: '+staffVs(mtd.aS, mtd.tS, 'aed')+'<br>Reviews: '+staffVs(mtd.aR, mtd.tR, 'rev') : '-'}</td></tr>`;
-      }).join('');
-      const scored = dd.assigned.map(a => ({ a, sc: staffScore(dd, a, entryOf(a)) }));
-      const done = scored.filter(x => x.sc).sort((x,y) => y.sc.rank - x.sc.rank);
-      const stTag = { well:['Performing well','#2e7d32'], ontrack:['On track','#c28a00'], attention:['Needs attention','#c0392b'] };
+      const hm = iso => new Date(iso).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+      const scored = dd.assigned.map(a => ({ a, sc: staffScore(dd, a, entryOf(a)), sn: ui.seen[a.id] }));
+      const order = scored.filter(x => x.sc).sort((x,y) => y.sc.rank - x.sc.rank).concat(scored.filter(x => !x.sc));
       const vcell = (x, k) => { const c = x.sc.byKey[k]; return `<td>${staffVs(c.ach, c.tg, c.unit, c.g)}</td>`; };
-      let scoreHtml = '';
-      const att = done.filter(x => x.sc.status === 'attention');
-      if (done.length){
-        const hi = done.filter(x => x.sc.status === 'well').map(x => staffEsc(x.a.name));
-        scoreHtml = `<div class="bst-title" style="margin-top:1.25rem">Daily scorecard - ${staffEsc(dd.date)}</div>
-          <p style="margin:0 0 .25rem"><b style="color:#2e7d32">Performing well:</b> ${hi.length ? hi.join(', ') : 'nobody at 90% or more on both sales and reviews yet'}</p>
-          <p style="margin:0 0 .5rem"><b style="color:#c0392b">Needs attention:</b> ${att.length ? att.map(x => staffEsc(x.a.name)+' ('+staffEsc(x.sc.lacking.join(', '))+')').join('; ') : 'nobody more than 20% short in any area'}
-          &nbsp;<a href="#" data-sact="copysummary">Copy summary</a></p>
-          <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>#</th><th style="text-align:left">Staff</th><th>Total sales</th><th>A la carte</th><th>Regular</th><th>Add On</th><th>Reviews</th><th style="text-align:left">To discuss</th></tr></thead><tbody>${
-            done.map((x,i) => `<tr><td>${i+1}</td><td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}<br><span style="color:${stTag[x.sc.status][1]};font-size:12px;font-weight:600">${stTag[x.sc.status][0]}</span></td>${vcell(x,'sales')}${vcell(x,'ala')}${vcell(x,'reg')}${vcell(x,'addOn')}${vcell(x,'rev')}<td style="text-align:left;font-size:12px">${x.sc.lacking.length ? staffEsc(x.sc.lacking.join(', ')) : 'All targets achieved'}</td></tr>`).join('')
-          }${scored.filter(x=>!x.sc).map(x => `<tr style="background:#fdecea"><td>-</td><td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}</td><td colspan="6" style="text-align:left;color:#c0392b;font-weight:700">No entry - follow up</td></tr>`).join('')}</tbody></table></div>
-          <p class="bst-note">Each figure is against that person's own share of the day's target. Achieved means the target was met or beaten; otherwise it shows how much is short. Red is more than 20% short, amber is up to 20% short. A dash means that area had no target for the person.</p>`;
-        ui.summary = 'Staff scorecard '+dd.date+'\n'+done.map((x,i) => (i+1)+'. '+x.a.name+' - '+stTag[x.sc.status][0]+(x.sc.lacking.length ? ' - short: '+x.sc.lacking.join(', ') : ' - all targets achieved')).join('\n')
-          + (missing.length ? '\nNo entry yet: '+missing.map(a => a.name).join(', ') : '');
-      } else if (missing.length){
-        ui.summary = 'Staff scorecard '+dd.date+'\nNo entry yet: '+missing.map(a => a.name).join(', ');
-      }
+      const rows = order.map(x => {
+        const opened = x.sn ? `<span style="color:#2e7d32;font-weight:600">&#10003; ${staffEsc(hm(x.sn.at))}</span>` : '<span style="color:#c0392b;font-weight:600">Not opened</span>';
+        const head = `<td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}</td><td>${staffEsc(staffStns(x.a).join(', ')||'-')}</td><td>${opened}</td>`;
+        if (!x.sc) return `<tr style="background:#fdecea">${head}<td colspan="5" style="text-align:left;color:#c0392b;font-weight:700">No entry - follow up</td></tr>`;
+        return `<tr>${head}${vcell(x,'sales')}${vcell(x,'ala')}${vcell(x,'reg')}${vcell(x,'addOn')}${vcell(x,'rev')}</tr>`;
+      }).join('');
       const notOpened = dd.assigned.filter(a => !ui.seen[a.id]);
-      const openedLine = notOpened.length
-        ? `<p style="margin:0 0 .5rem;font-weight:600;color:#c0392b">${dd.assigned.length-notOpened.length} of ${dd.assigned.length} have opened their targets. Not yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>`
-        : `<p style="margin:0 0 .5rem;font-weight:600;color:#2e7d32">All ${dd.assigned.length} have opened their targets.</p>`;
-      results = `${scoreHtml}<div class="bst-title" style="margin-top:1.25rem">Target breakdown by staff - ${staffEsc(dd.date)}</div>
-        ${openedLine}
-        <p class="bst-note" style="margin-top:-.5rem">Targets are the day's tracker targets split between staff. Achieved comes from what each person enters on their staff link. Month-to-date counts submitted shifts only.</p>
-        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Opened target</th><th>Stations</th><th>Sales target</th><th>Sales vs target</th><th>Review target</th><th>Reviews vs target</th><th>Month to date</th></tr></thead><tbody>${rr}</tbody></table></div>`;
+      ui.summary = 'Staff report '+dd.date+'\n'+order.map(x => x.a.name+' - '+(x.sc ? (x.sc.lacking.length ? 'short: '+x.sc.lacking.join(', ') : 'all targets achieved') : 'NO ENTRY')).join('\n');
+      results = `<div class="bst-title" style="margin-top:1.25rem">Staff report - ${staffEsc(dd.date)} <a href="#" data-sact="copysummary" style="font-size:13px;font-weight:400;margin-left:8px">Copy summary</a></div>
+        ${notOpened.length ? `<p style="margin:0 0 .5rem;color:#c0392b;font-weight:600">Not opened their target yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>` : ''}
+        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Stations</th><th>Opened</th><th>Total sales</th><th>A la carte</th><th>Regular</th><th>Add On</th><th>Reviews</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="bst-note">Each person is measured against their own share of the day's target. Achieved = target met or beaten; otherwise it shows how much is short.</p>`;
     }
 
     const frozenNote = ui.dayDoc ? `Targets for this day were fixed when you saved at ${new Date(ui.dayDoc.savedAt).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}. <a href="#" data-sact="recalc">Recalculate from the tracker</a>` : 'Targets update from the tracker until you save.';
