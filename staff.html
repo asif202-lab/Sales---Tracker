@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Staff Tracker</title>
+<style>
+  :root{
+    --bg:#f6f5f2; --card:#ffffff; --text:#1d1c1a; --muted:#6f6c66; --line:#e3e0d9; --accent:#1F4E78;
+    --red:#c0392b; --red-bg:#fdecea; --yellow:#b7791f; --yellow-bg:#fff4d6; --green:#2e7d32; --green-bg:#e6f4ea;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#161513; --card:#201f1c; --text:#f1efe9; --muted:#a29e95; --line:#34322d; --accent:#7fb3e0;
+      --red:#ff8a7a; --red-bg:#3b1d19; --yellow:#f0c36a; --yellow-bg:#3a2f12; --green:#7ed38a; --green-bg:#15301b;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:520px;margin:0 auto;padding:16px}
+  h1{font-size:20px;margin:0 0 2px}
+  .sub{color:var(--muted);font-size:14px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+  label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
+  select,input[type=number]{width:100%;font-size:17px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text)}
+  button{font-size:16px;font-weight:600;padding:12px 16px;border:0;border-radius:10px;background:var(--accent);color:#fff;width:100%;cursor:pointer}
+  button:disabled{opacity:.55;cursor:default}
+  .badges{display:flex;gap:16px;justify-content:center;margin:4px 0 6px}
+  .badge{text-align:center;width:50%}
+  .ring{width:92px;height:92px;border-radius:50%;margin:0 auto 6px;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700;border:5px solid var(--line);color:var(--muted)}
+  .ring.red{border-color:var(--red);background:var(--red-bg);color:var(--red)}
+  .ring.yellow{border-color:var(--yellow);background:var(--yellow-bg);color:var(--yellow)}
+  .ring.green{border-color:var(--green);background:var(--green-bg);color:var(--green)}
+  .badge small{display:block;color:var(--muted);font-size:13px}
+  .note{color:var(--muted);font-size:13px;text-align:center;margin:0}
+  .kv{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+  .kv:last-child{border-bottom:0}
+  .kv span:first-child{color:var(--muted)}
+  .kv b{font-variant-numeric:tabular-nums}
+  .station{font-size:18px;font-weight:700;margin:0 0 8px}
+  .field{margin-bottom:12px}
+  .hint{font-size:12px;color:var(--muted);margin-top:3px}
+  .ok{color:var(--green);font-weight:600;margin:10px 0 0;text-align:center}
+  .err{color:var(--red);font-weight:600;margin:10px 0 0;text-align:center}
+  .empty{text-align:center;color:var(--muted);padding:24px 8px}
+  .tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--yellow-bg);color:var(--yellow);margin-left:6px;vertical-align:middle}
+  .foot{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Staff Tracker</h1>
+  <p class="sub" id="dateline"></p>
+  <div id="app"><div class="empty">Loading...</div></div>
+  <p class="foot">Staff tracker (trial) &middot; your entries here do not change the main sales tracker</p>
+</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
+  import { getFirestore, doc, getDocFromServer, setDoc, collection, getDocs, query, where, documentId }
+    from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyDw8epwE5qNRtw7y8qr_sZuAObT0S7v-2o",
+    authDomain: "sales-tracker-asif.firebaseapp.com",
+    projectId: "sales-tracker-asif",
+    storageBucket: "sales-tracker-asif.firebasestorage.app",
+    messagingSenderId: "855394238838",
+    appId: "1:855394238838:web:deb4d85bbf81b8a96e3a57"
+  };
+  const db = getFirestore(initializeApp(firebaseConfig));
+  const KV = 'kv';
+  const getFresh = async k => { const s = await getDocFromServer(doc(db, KV, k)); return s.exists() ? s.data().value : null; };
+  const setKey = async (k, v) => { await setDoc(doc(db, KV, k), { value: v }); };
+  const listKeys = async prefix => {
+    const q = query(collection(db, KV), where(documentId(), '>=', prefix), where(documentId(), '<', prefix + ''));
+    const snap = await getDocs(q); const out = []; snap.forEach(d => out.push(d.id)); return out;
+  };
+
+  // ---- helpers ----------------------------------------------------------------------------
+  const params = new URLSearchParams(location.search);
+  const OUTLET = /^outlet\d+$/.test(params.get('o') || '') ? params.get('o') : 'outlet3';
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const pad = n => String(n).padStart(2, '0');
+  const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const fmtAED = v => 'AED ' + Math.round(v || 0).toLocaleString('en-US');
+  const num = v => { const n = parseFloat(v); return isFinite(n) && n >= 0 ? n : 0; };
+  const getJSON = async k => { const raw = await getFresh(k); return raw ? JSON.parse(raw) : null; };
+  const store = { get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }, set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} } };
+
+  const today = new Date();
+  const TODAY = ymd(today);
+  const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+  const YESTERDAY = ymd(yest);
+  const MONTH = TODAY.slice(0, 7);
+
+  const dayKey = d => 'staffday_' + OUTLET + '_' + d;
+  const achKey = (staffId, month) => 'staffach_' + OUTLET + '_' + staffId + '_' + month;
+
+  // Month-to-date performance: only shifts the staff member has actually submitted are counted.
+  function performance(dayDocs, achMap, staffId){
+    let tSales = 0, aSales = 0, tRev = 0, aRev = 0, shifts = 0;
+    dayDocs.forEach(dd => {
+      const a = (dd.assigned || []).find(x => x.id === staffId);
+      const e = achMap[dd.date];
+      if (!a || !e) return;
+      shifts++;
+      tSales += (dd.per && dd.per.sales) || 0;
+      aSales += (e.ala || 0) + (e.reg || 0) * ((dd.targets && dd.targets.regPrice) || 0) + (e.addOn || 0) * ((dd.targets && dd.targets.addOnPrice) || 0);
+      tRev += a.reviewTarget || 0;
+      aRev += e.reviews || 0;
+    });
+    return { shifts, salesPct: tSales ? aSales / tSales : null, revPct: tRev ? aRev / tRev : null };
+  }
+  const colour = p => p == null ? '' : (p < 0.8 ? 'red' : (p < 0.9 ? 'yellow' : 'green'));
+  const pctText = p => p == null ? '-' : Math.round(p * 100) + '%';
+
+  // ---- state ------------------------------------------------------------------------------
+  const S = { roster: [], days: {}, monthDays: [], ach: null, staffId: store.get('staffpick_' + OUTLET) || '' };
+
+  async function loadAll(){
+    document.getElementById('dateline').textContent = today.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    try{
+      const st = await getJSON('settings_' + OUTLET);
+      if (st && st.outletName) document.getElementById('title').textContent = st.outletName + ' - Staff';
+    }catch(e){}
+    S.roster = (await getJSON('staffroster_' + OUTLET)) || [];
+    S.days[TODAY] = await getJSON(dayKey(TODAY));
+    S.days[YESTERDAY] = await getJSON(dayKey(YESTERDAY));
+  }
+
+  async function loadStaffData(){
+    if (!S.staffId) return;
+    // every assigned day of this month, plus this person's own achieved numbers
+    const keys = await listKeys('staffday_' + OUTLET + '_' + MONTH);
+    S.monthDays = (await Promise.all(keys.map(k => getJSON(k)))).filter(Boolean);
+    // a shift from yesterday that falls in last month (1st of the month) still needs its own entry
+    S.ach = (await getJSON(achKey(S.staffId, MONTH))) || {};
+    if (YESTERDAY.slice(0, 7) !== MONTH) S.achPrev = (await getJSON(achKey(S.staffId, YESTERDAY.slice(0, 7)))) || {};
+    else S.achPrev = null;
+  }
+  const achFor = d => (d.slice(0, 7) === MONTH ? S.ach : S.achPrev) || {};
+
+  // ---- rendering ----------------------------------------------------------------------------
+  function assignedList(){
+    const out = [];
+    [TODAY, YESTERDAY].forEach(d => {
+      const dd = S.days[d];
+      if (dd && dd.assigned) dd.assigned.forEach(a => { if (!out.find(o => o.id === a.id)) out.push({ id: a.id, name: a.name }); });
+    });
+    return out;
+  }
+
+  function render(){
+    const app = document.getElementById('app');
+    const names = assignedList();
+    if (!S.days[TODAY] && !S.days[YESTERDAY]){
+      app.innerHTML = '<div class="card empty">No shift has been assigned yet.<br>Ask your supervisor to assign today\'s staff.</div>';
+      return;
+    }
+    const opts = names.map(n => '<option value="' + esc(n.id) + '"' + (n.id === S.staffId ? ' selected' : '') + '>' + esc(n.name) + '</option>').join('');
+    let html = '<div class="card"><label for="who">Select your name</label><select id="who"><option value="">- choose -</option>' + opts + '</select></div>';
+    if (!S.staffId || !names.find(n => n.id === S.staffId)){
+      app.innerHTML = html + '<p class="note">Pick your name to see your station and targets.</p>';
+      bindName();
+      return;
+    }
+    const perf = performance(S.monthDays, S.ach || {}, S.staffId);
+    html += '<div class="card"><div class="badges">'
+      + '<div class="badge"><div class="ring ' + colour(perf.salesPct) + '">' + pctText(perf.salesPct) + '</div><small>Sales</small></div>'
+      + '<div class="badge"><div class="ring ' + colour(perf.revPct) + '">' + pctText(perf.revPct) + '</div><small>Google reviews</small></div>'
+      + '</div><p class="note">This month &middot; ' + perf.shifts + ' shift' + (perf.shifts === 1 ? '' : 's') + ' counted &middot; red below 80%, yellow 80-89%, green 90%+</p></div>';
+
+    [TODAY, YESTERDAY].forEach(d => {
+      const dd = S.days[d];
+      if (!dd) return;
+      const a = (dd.assigned || []).find(x => x.id === S.staffId);
+      if (!a) return;
+      const e = achFor(d)[d];
+      if (d === YESTERDAY && e) return; // yesterday only shows while it still needs an entry
+      html += shiftCard(d, dd, a, e);
+    });
+    if (!html.includes('data-shift=')) html += '<div class="card empty">You are not assigned to a shift today.</div>';
+    app.innerHTML = html;
+    bindName();
+    if (S.days[TODAY] && (S.days[TODAY].assigned || []).find(x => x.id === S.staffId)) markSeen();
+    document.querySelectorAll('[data-shift]').forEach(btn => btn.addEventListener('click', () => submitShift(btn.dataset.shift)));
+  }
+
+  function shiftCard(d, dd, a, e){
+    const t = dd.targets || {}, p = dd.per || {};
+    const label = d === TODAY ? 'Today' : 'Yesterday <span class="tag">not submitted yet</span>';
+    const v = k => (e && e[k] != null ? e[k] : '');
+    let done = '';
+    if (e){
+      const sales = (e.ala || 0) + (e.reg || 0) * (t.regPrice || 0) + (e.addOn || 0) * (t.addOnPrice || 0);
+      const sp = p.sales ? sales / p.sales : null, rp = a.reviewTarget ? (e.reviews || 0) / a.reviewTarget : null;
+      done = '<p class="ok">Saved. Sales ' + pctText(sp) + ' &middot; Reviews ' + pctText(rp) + '</p>';
+    }
+    return '<div class="card" id="shift-' + d + '">'
+      + '<p class="station">' + label + (a.station ? ' &middot; ' + esc(a.station) : '') + '</p>'
+      + '<div class="kv"><span>Your sales target</span><b>' + fmtAED(p.sales) + '</b></div>'
+      + '<div class="kv"><span>A la carte</span><b>' + fmtAED(p.ala) + '</b></div>'
+      + '<div class="kv"><span>Regular promo</span><b>' + (p.reg || 0) + ' pcs</b></div>'
+      + '<div class="kv"><span>Add On promo</span><b>' + (p.addOn || 0) + ' pcs</b></div>'
+      + '<div class="kv"><span>Google reviews</span><b>' + (a.reviewTarget || 0) + '</b></div>'
+      + '<p class="note" style="margin:14px 0 8px;text-align:left"><b>End of shift - enter what you achieved</b></p>'
+      + '<div class="field"><label>A la carte sales (AED)</label><input type="number" min="0" inputmode="decimal" id="ala-' + d + '" value="' + esc(v('ala')) + '"></div>'
+      + '<div class="field"><label>Regular promo (pcs)</label><input type="number" min="0" inputmode="numeric" id="reg-' + d + '" value="' + esc(v('reg')) + '"></div>'
+      + '<div class="field"><label>Add On promo (pcs)</label><input type="number" min="0" inputmode="numeric" id="addOn-' + d + '" value="' + esc(v('addOn')) + '"></div>'
+      + '<div class="field"><label>Google reviews</label><input type="number" min="0" inputmode="numeric" id="rev-' + d + '" value="' + esc(v('reviews')) + '"></div>'
+      + '<button data-shift="' + d + '">' + (e ? 'Update my numbers' : 'Submit') + '</button>'
+      + '<div id="msg-' + d + '">' + done + '</div></div>';
+  }
+
+  // Tell the supervisor this person has opened and seen today's targets (first open of the day is kept).
+  // One small record per person per day, so two people opening at the same moment never overwrite each other.
+  const seenDone = {};
+  async function markSeen(){
+    const id = S.staffId, k = 'staffseen_' + OUTLET + '_' + TODAY + '_' + id;
+    if (seenDone[k]) return;
+    seenDone[k] = true;
+    try{
+      if (await getFresh(k)) return;
+      const a = (S.days[TODAY].assigned || []).find(x => x.id === id);
+      await setKey(k, JSON.stringify({ staffId: id, name: a ? a.name : '', date: TODAY, at: new Date().toISOString() }));
+    }catch(e){ seenDone[k] = false; }
+  }
+
+  function bindName(){
+    const sel = document.getElementById('who');
+    if (!sel) return;
+    sel.addEventListener('change', async () => {
+      S.staffId = sel.value;
+      store.set('staffpick_' + OUTLET, S.staffId);
+      document.getElementById('app').insertAdjacentHTML('beforeend', '<p class="note">Loading...</p>');
+      try{ await loadStaffData(); }catch(e){ S.ach = {}; S.monthDays = []; }
+      render();
+    });
+  }
+
+  async function submitShift(d){
+    const btn = document.querySelector('[data-shift="' + d + '"]');
+    const msg = document.getElementById('msg-' + d);
+    const dd = S.days[d];
+    const a = dd && (dd.assigned || []).find(x => x.id === S.staffId);
+    if (!a) return;
+    btn.disabled = true; msg.innerHTML = '';
+    const entry = {
+      ala: num(document.getElementById('ala-' + d).value),
+      reg: Math.round(num(document.getElementById('reg-' + d).value)),
+      addOn: Math.round(num(document.getElementById('addOn-' + d).value)),
+      reviews: Math.round(num(document.getElementById('rev-' + d).value)),
+      at: new Date().toISOString()
+    };
+    try{
+      const month = d.slice(0, 7);
+      const key = achKey(S.staffId, month);
+      // read the latest copy first so one entry never overwrites another day's entry
+      const cur = (await getJSON(key)) || {};
+      cur[d] = entry;
+      await setKey(key, JSON.stringify(cur));
+      const back = await getJSON(key);
+      if (!back || !back[d] || back[d].at !== entry.at) throw new Error('not saved');
+      if (month === MONTH) S.ach = back; else S.achPrev = back;
+      render();
+      const m2 = document.getElementById('msg-' + d);
+      if (m2) m2.insertAdjacentHTML('beforeend', '<p class="ok" style="margin-top:6px">Saved at ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '</p>');
+    }catch(e){
+      btn.disabled = false;
+      msg.innerHTML = '<p class="err">Could not save. Check your connection and try again.</p>';
+    }
+  }
+
+  (async () => {
+    try{
+      await loadAll();
+      if (S.staffId) await loadStaffData();
+    }catch(e){
+      document.getElementById('app').innerHTML = '<div class="card empty">Could not load. Check your connection and refresh.</div>';
+      return;
+    }
+    render();
+  })();
+</script>
+</body>
+</html>
