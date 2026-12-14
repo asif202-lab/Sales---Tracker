@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v108)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v109)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -868,11 +868,16 @@
     const fin = v => (isFinite(v) && v > 0) ? v : 0;
     return { sales: fin(c.todaysTarget), ala: fin(c.todaysTarget * alacartePctSimple(s)),
       reg: fin(c.regTargetPcsTotal), addOn: fin(c.addOnTargetPcsTotal),
-      regPrice: s.regularPrice, addOnPrice: s.addOnPrice, weekend: !!row.weekend };
+      regPrice: s.regularPrice, addOnPrice: s.addOnPrice, weekend: !!row.weekend,
+      vat: STAFF_VAT, salesGross: fin(c.todaysTarget) * (1 + STAFF_VAT) };
   }
+  // The tracker works on net sales. Staff get ONE amount as their target, and it includes 5% VAT
+  // (a la carte + Regular promo + Add On promo value, grossed up), because they see gross figures on the POS.
+  const STAFF_VAT = 0.05;
+  const staffGross = t => (t.salesGross != null) ? t.salesGross : (t.sales || 0) * (1 + STAFF_VAT);
   function staffSplit(t, n){
     n = Math.max(n,1);
-    return { sales: Math.round(t.sales/n), ala: Math.round(t.ala/n), reg: Math.round(t.reg/n), addOn: Math.round(t.addOn/n) };
+    return { sales: Math.round(staffGross(t)/n) };
   }
   // Del Co is not a customer-facing station: anyone with a station named "Del Co" gets 25% of a normal
   // share, and the other staff take the rest, so the staff targets still add up to the day's target.
@@ -883,12 +888,9 @@
     if (!n) return out;
     const dc = picked.filter(p => staffIsDelCo(stnOf(p.id))).length, rest = n - dc;
     picked.forEach(p => {
-      const isDc = staffIsDelCo(stnOf(p.id)), r = {};
-      ['sales','ala','reg','addOn'].forEach(k => {
-        const normal = t[k]/n, dcv = normal*STAFF_DELCO_PCT;
-        r[k] = Math.round(isDc ? dcv : (rest > 0 ? (t[k] - dcv*dc)/rest : normal));
-      });
-      out[p.id] = r;
+      const isDc = staffIsDelCo(stnOf(p.id)), g = staffGross(t);
+      const normal = g/n, dcv = normal*STAFF_DELCO_PCT;
+      out[p.id] = { sales: Math.round(isDc ? dcv : (rest > 0 ? (g - dcv*dc)/rest : normal)) };
     });
     return out;
   }
@@ -896,13 +898,9 @@
   // Every save is also written once to its own permanent history key (never overwritten, never deleted).
   async function staffHistory(key, obj){ await window.fsSet('staffhist_'+key+'_'+Date.now(), JSON.stringify(obj)); }
 
-  // Pieces targets are rounded per person, so a person who met every category can land a few AED under the
-  // total. When every category with a target is met, the total counts as met too.
-  function staffAllMet(share, e){
-    share = share || {};
-    const chk = [[e.ala||0, share.ala], [e.reg||0, share.reg], [e.addOn||0, share.addOn]].filter(x => x[1] > 0);
-    return chk.length > 0 && chk.every(x => x[0] >= x[1]);
-  }
+  // What a staff member typed as their total sales (AED, incl. VAT, as on the POS).
+  const staffEntrySales = (dd, e) => e.sales != null ? (+e.sales || 0)
+    : (e.ala||0) + ((e.reg||0)*((dd.targets && dd.targets.regPrice)||0) + (e.addOn||0)*((dd.targets && dd.targets.addOnPrice)||0))*(1+STAFF_VAT); // older entries
   // Month-to-date: only shifts the staff member has actually submitted count.
   function staffPerformance(dayDocs, achMap, staffId){
     let tS=0, aS=0, tR=0, aR=0, shifts=0;
@@ -911,10 +909,7 @@
       if (!a || !e) return;
       shifts++;
       tS += ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
-      let dayAch = (e.ala||0) + (e.reg||0)*((dd.targets && dd.targets.regPrice)||0) + (e.addOn||0)*((dd.targets && dd.targets.addOnPrice)||0);
-      const mineS = ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
-      if (staffAllMet(a.share || dd.per, e)) dayAch = Math.max(dayAch, mineS);
-      aS += dayAch;
+      aS += staffEntrySales(dd, e);
       tR += a.reviewTarget || 0;
       aR += e.reviews || 0;
     });
@@ -935,30 +930,19 @@
     if (g.met) return '<span style="color:#2e7d32;font-weight:600">Achieved'+(g.over > 0 ? ' <span style="font-weight:400">(+'+(unit === 'aed' ? 'AED '+g.over.toLocaleString('en-US') : g.over)+')</span>' : '')+'</span>';
     return '<span style="color:'+(g.ratio < 0.8 ? '#c0392b' : '#c28a00')+';font-weight:600">'+staffEsc(staffFmtShort(g, unit))+'</span>';
   }
-  // Daily scorecard: how each person did against their own share, category by category.
+  // How each person did: their one sales target and their reviews target.
   function staffScore(dd, a, e){
     if (!e) return null;
-    const mine = a.share || dd.per || {}, t = dd.targets || {};
-    const sales = (e.ala||0) + (e.reg||0)*(t.regPrice||0) + (e.addOn||0)*(t.addOnPrice||0);
-    const cats = [
-      ['sales','Total sales', sales, mine.sales, 'aed'], ['ala','A la carte', e.ala||0, mine.ala, 'aed'],
-      ['reg','Regular', e.reg||0, mine.reg, 'pcs'], ['addOn','Add On', e.addOn||0, mine.addOn, 'pcs'],
-      ['rev','Reviews', e.reviews||0, a.reviewTarget||0, 'rev']
-    ];
-    const r = { sales, lacking: [] , byKey: {} };
-    const lackIdx = arr => arr.findIndex(x => x.indexOf('Total sales') === 0);
+    const mine = a.share || dd.per || {};
+    const sales = staffEntrySales(dd, e);
+    const cats = [['sales','Sales', sales, mine.sales, 'aed'], ['rev','Reviews', e.reviews||0, a.reviewTarget||0, 'rev']];
+    const r = { sales, lacking: [], byKey: {} };
     cats.forEach(([k, label, ach, tg, unit]) => {
       const g = staffGap(ach, tg, unit); r.byKey[k] = { ach, tg, unit, g };
       if (g && !g.met) r.lacking.push(label+' '+staffFmtShort(g, unit));
     });
-    if (staffAllMet(mine, e) && r.byKey.sales.g && !r.byKey.sales.g.met){
-      const i = lackIdx(r.lacking); if (i >= 0) r.lacking.splice(i, 1);
-      r.byKey.sales.g = { met:true, over:0, ratio:1 };
-    }
-    const worst = Object.values(r.byKey).filter(x => x.g).reduce((m,x) => Math.min(m, x.g.ratio), Infinity);
     const sg = r.byKey.sales.g, rg = r.byKey.rev.g;
     r.rank = Math.min(sg ? sg.ratio : 1, 1) + Math.min(rg ? rg.ratio : 1, 1);
-    r.status = worst < 0.8 ? 'attention' : ((!sg || sg.ratio >= 0.9) && (!rg || rg.ratio >= 0.9) ? 'well' : 'ontrack');
     return r;
   }
   const staffColour = p => p==null ? '#8a8780' : (p < 0.8 ? '#c0392b' : (p < 0.9 ? '#c28a00' : '#2e7d32'));
@@ -1109,7 +1093,7 @@
         <td style="text-align:left">${staffEsc(r.name)}</td>
         <td style="text-align:left;min-width:150px">${stationBoxes(r.id, ui.draft.station[r.id]||[], on)}${on&&staffIsDelCo(ui.draft.station[r.id])?'<br><span class="bst-note" style="margin:0">Del Co: 25% share</span>':''}</td>
         <td><input type="number" min="0" data-sact="rev" data-id="${staffEsc(r.id)}" value="${ui.draft.rev[r.id]==null?'':staffEsc(ui.draft.rev[r.id])}" placeholder="0" style="width:64px" ${on?'':'disabled'}></td>
-        <td>${on&&shares[r.id]?aed(shares[r.id].sales):'-'}</td><td>${on&&shares[r.id]?aed(shares[r.id].ala):'-'}</td><td>${on&&shares[r.id]?shares[r.id].reg:'-'}</td><td>${on&&shares[r.id]?shares[r.id].addOn:'-'}</td></tr>`;
+        <td>${on&&shares[r.id]?aed(shares[r.id].sales):'-'}</td></tr>`;
     }).join('');
 
     let results = '', followUp = '';
@@ -1125,24 +1109,25 @@
       const scored = dd.assigned.map(a => ({ a, sc: staffScore(dd, a, entryOf(a)), sn: ui.seen[a.id] }));
       const order = scored.filter(x => x.sc).sort((x,y) => y.sc.rank - x.sc.rank).concat(scored.filter(x => !x.sc));
       const vcell = (x, k) => { const c = x.sc.byKey[k]; return `<td>${staffVs(c.ach, c.tg, c.unit, c.g)}</td>`; };
+      const shareOf = x => (x.a.share || dd.per || {}).sales;
       const rows = order.map(x => {
         const opened = x.sn ? `<span style="color:#2e7d32;font-weight:600">&#10003; ${staffEsc(hm(x.sn.at))}</span>` : '<span style="color:#c0392b;font-weight:600">Not opened</span>';
         const head = `<td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}</td><td>${staffEsc(staffStns(x.a).join(', ')||'-')}</td><td>${opened}</td>`;
-        if (!x.sc) return `<tr style="background:#fdecea">${head}<td colspan="5" style="text-align:left;color:#c0392b;font-weight:700">No entry - follow up</td></tr>`;
-        return `<tr>${head}${vcell(x,'sales')}${vcell(x,'ala')}${vcell(x,'reg')}${vcell(x,'addOn')}${vcell(x,'rev')}</tr>`;
+        if (!x.sc) return `<tr style="background:#fdecea">${head}<td>${aed(shareOf(x))}</td><td colspan="2" style="text-align:left;color:#c0392b;font-weight:700">No entry - follow up</td></tr>`;
+        return `<tr>${head}<td>${aed(shareOf(x))}</td>${vcell(x,'sales')}${vcell(x,'rev')}</tr>`;
       }).join('');
       const notOpened = dd.assigned.filter(a => !ui.seen[a.id]);
       ui.summary = 'Staff report '+dd.date+'\n'+order.map(x => x.a.name+' - '+(x.sc ? (x.sc.lacking.length ? 'short: '+x.sc.lacking.join(', ') : 'all targets achieved') : 'NO ENTRY')).join('\n');
       results = `<div class="bst-title" style="margin-top:1.25rem">Staff report - ${staffEsc(dd.date)} <a href="#" data-sact="copysummary" style="font-size:13px;font-weight:400;margin-left:8px">Copy summary</a></div>
         ${notOpened.length ? `<p style="margin:0 0 .5rem;color:#c0392b;font-weight:600">Not opened their target yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>` : ''}
-        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Stations</th><th>Opened</th><th>Total sales</th><th>A la carte</th><th>Regular</th><th>Add On</th><th>Reviews</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="bst-note">Each person is measured against their own share of the day's target. Achieved = target met or beaten; otherwise it shows how much is short.</p>`;
+        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Stations</th><th>Opened</th><th>Sales target</th><th>Sales</th><th>Reviews</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="bst-note">Sales target = the day's tracker target plus 5% VAT, shared between staff. Achieved = target met or beaten; otherwise it shows how much is short.</p>`;
     }
 
     const frozenNote = ui.dayDoc ? `Targets for this day were fixed when you saved at ${new Date(ui.dayDoc.savedAt).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}. <a href="#" data-sact="recalc">Recalculate from the tracker</a>` : 'Targets update from the tracker until you save.';
     el.innerHTML = `
       <div class="bst-title">Staff tracker (trial) <button class="bst-btn" data-sact="refresh" style="margin-left:8px;padding:3px 12px">Refresh</button></div>
-      <p class="bst-note" style="margin-top:-.5rem">Staff open their own link, pick their name and see their station and share of today's target. Their entries stay in this staff tracker only. The main tracker numbers are still entered by you in the daily table. Everything saved here is also kept in a permanent history and is never deleted. A station named "Del Co" gets 25% of a normal share; the others share the rest.</p>
+      <p class="bst-note" style="margin-top:-.5rem">Staff open their own link, pick their name and see their station and their one sales target (day target + 5% VAT, shared equally). Their entries stay in this staff tracker only. The main tracker numbers are still entered by you in the daily table. Everything saved here is also kept in a permanent history and is never deleted. A station named "Del Co" gets 25% of a normal share; the others share the rest.</p>
       <div class="bst-flex" style="gap:8px;margin-bottom:.75rem;align-items:center"><span class="bst-note" style="margin:0">Staff link</span><input type="text" readonly value="${staffEsc(link)}" style="flex:1;min-width:200px;font-size:12px"><button class="bst-btn" data-sact="copy">Copy</button></div>
       ${followUp}
       ${ui.error ? `<p class="bst-bad" style="font-weight:600">${staffEsc(ui.error)}</p>` : ''}
@@ -1159,9 +1144,10 @@
         <div class="bst-metric"><p class="bst-metric-label">Day sales target</p><p class="bst-metric-val">${aed(t.sales)}</p></div>
         <div class="bst-metric"><p class="bst-metric-label">A la carte</p><p class="bst-metric-val">${aed(t.ala)}</p></div>
         <div class="bst-metric"><p class="bst-metric-label">Regular promo</p><p class="bst-metric-val">${t.reg} pcs</p></div>
-        <div class="bst-metric"><p class="bst-metric-label">Add On promo</p><p class="bst-metric-val">${t.addOn} pcs</p></div></div>
+        <div class="bst-metric"><p class="bst-metric-label">Add On promo</p><p class="bst-metric-val">${t.addOn} pcs</p></div>
+        <div class="bst-metric"><p class="bst-metric-label">Staff target (incl. 5% VAT)</p><p class="bst-metric-val">${aed(staffGross(t))}</p></div></div>
         <p class="bst-note" style="margin-top:0">${frozenNote}</p>` : '<p class="bst-note">Targets can only be worked out for a day in the month the tracker is showing.</p>'}
-      <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Working</th><th style="text-align:left">Name</th><th>Stations</th><th>Review target</th><th>Sales target</th><th>A la carte</th><th>Regular (pcs)</th><th>Add On (pcs)</th></tr></thead><tbody>${assignRows || '<tr><td colspan="8" class="bst-note">Add staff names above first.</td></tr>'}</tbody></table></div>
+      <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Working</th><th style="text-align:left">Name</th><th>Stations</th><th>Review target</th><th>Sales target (incl. VAT)</th></tr></thead><tbody>${assignRows || '<tr><td colspan="5" class="bst-note">Add staff names above first.</td></tr>'}</tbody></table></div>
       <div class="bst-flex" style="gap:10px;align-items:center;margin-top:.75rem"><button class="bst-btn" data-sact="save" ${(!t||!picked.length)?'disabled':''}>Save assignment</button>${accessLevel === 'master' ? `<button class="bst-btn" data-sact="clearday" style="color:#a32d2d;margin-left:auto">Clear ${staffEsc(ui.date)} staff data</button>` : ''}<span class="bst-note" style="margin:0">${staffEsc(ui.msg||'')}</span></div>
       ${results}`;
 
@@ -1210,7 +1196,7 @@
       }
       else if (act === 'chase'){
         const names = ((ui.dayDoc && ui.dayDoc.assigned)||[]).filter(x => !(ui.achBy[x.id]||{})[ui.dayDoc.date]).map(x => x.name).join(', ');
-        const msg = 'Please enter your end-of-shift sales and Google reviews on your staff link: '+link+(names ? ' ('+names+')' : '');
+        const msg = 'Please enter your end-of-shift total sales and Google reviews on your staff link: '+link+(names ? ' ('+names+')' : '');
         try{ navigator.clipboard.writeText(msg); ui.msg = 'Follow-up message copied.'; }catch(e){ ui.msg = 'Could not copy. Select and copy the link instead.'; }
         renderStaffPanel(def);
       }
