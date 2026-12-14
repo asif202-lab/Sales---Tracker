@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v103)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v104)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -910,6 +910,18 @@
     });
     return { shifts, salesPct: tS ? aS/tS : null, revPct: tR ? aR/tR : null };
   }
+  // Daily scorecard: how each person did against their own share, category by category.
+  function staffScore(dd, a, e){
+    if (!e) return null;
+    const mine = a.share || dd.per || {}, t = dd.targets || {};
+    const pc = (ach, tg) => tg > 0 ? ach/tg : null;
+    const sales = (e.ala||0) + (e.reg||0)*(t.regPrice||0) + (e.addOn||0)*(t.addOnPrice||0);
+    const r = { sales: pc(sales, mine.sales), ala: pc(e.ala||0, mine.ala), reg: pc(e.reg||0, mine.reg), addOn: pc(e.addOn||0, mine.addOn), rev: pc(e.reviews||0, a.reviewTarget||0) };
+    const labels = { sales:'Total sales', ala:'A la carte', reg:'Regular', addOn:'Add On', rev:'Reviews' };
+    r.lacking = ['ala','reg','addOn','rev','sales'].filter(k => r[k] != null && r[k] < 0.8).map(k => labels[k]+' '+Math.round(r[k]*100)+'%');
+    r.status = r.lacking.length ? 'attention' : ((r.sales == null || r.sales >= 0.9) && (r.rev == null || r.rev >= 0.9) ? 'well' : 'ontrack');
+    return r;
+  }
   const staffColour = p => p==null ? '#8a8780' : (p < 0.8 ? '#c0392b' : (p < 0.9 ? '#c28a00' : '#2e7d32'));
   const staffBadge = p => `<span style="display:inline-block;min-width:48px;padding:2px 9px;border-radius:999px;font-weight:700;color:#fff;background:${staffColour(p)}">${p==null?'-':Math.round(p*100)+'%'}</span>`;
 
@@ -1046,13 +1058,30 @@
           <td>${a.reviewTarget||0}</td><td>${e?(e.reviews||0):'-'}</td><td>${e?staffBadge(rp):'-'}</td>
           <td>${staffBadge(mtd.salesPct)} <span class="bst-note" style="margin:0">sales</span><br>${staffBadge(mtd.revPct)} <span class="bst-note" style="margin:0">reviews</span></td></tr>`;
       }).join('');
+      const scored = dd.assigned.map(a => ({ a, sc: staffScore(dd, a, (ui.achBy[a.id]||{})[dd.date]) }));
+      const done = scored.filter(x => x.sc).sort((x,y) => ((y.sc.sales||0)+(y.sc.rev||0)) - ((x.sc.sales||0)+(x.sc.rev||0)));
+      const stTag = { well:['Performing well','#2e7d32'], ontrack:['On track','#c28a00'], attention:['Needs attention','#c0392b'] };
+      const pcell = p => p == null ? '<td>-</td>' : `<td>${staffBadge(p)}</td>`;
+      let scoreHtml = '';
+      if (done.length){
+        const hi = done.filter(x => x.sc.status === 'well').map(x => staffEsc(x.a.name));
+        scoreHtml = `<div class="bst-title" style="margin-top:1.25rem">Daily scorecard - ${staffEsc(dd.date)}</div>
+          <p style="margin:0 0 .25rem"><b style="color:#2e7d32">Performing well:</b> ${hi.length ? hi.join(', ') : 'nobody above 90% on both sales and reviews yet'}</p>
+          <p style="margin:0 0 .5rem"><b style="color:#c0392b">Needs attention:</b> ${done.filter(x=>x.sc.status==='attention').length ? done.filter(x=>x.sc.status==='attention').map(x => staffEsc(x.a.name)+' ('+staffEsc(x.sc.lacking.join(', '))+')').join('; ') : 'nobody below 80% in any area'}
+          &nbsp;<a href="#" data-sact="copysummary">Copy summary</a></p>
+          <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>#</th><th style="text-align:left">Staff</th><th>Total sales</th><th>A la carte</th><th>Regular</th><th>Add On</th><th>Reviews</th><th style="text-align:left">Where</th></tr></thead><tbody>${
+            done.map((x,i) => `<tr><td>${i+1}</td><td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}<br><span style="color:${stTag[x.sc.status][1]};font-size:12px;font-weight:600">${stTag[x.sc.status][0]}</span></td>${pcell(x.sc.sales)}${pcell(x.sc.ala)}${pcell(x.sc.reg)}${pcell(x.sc.addOn)}${pcell(x.sc.rev)}<td style="text-align:left;font-size:12px">${x.sc.lacking.length ? 'Lacking: '+staffEsc(x.sc.lacking.join(', ')) : 'No area below 80%'}</td></tr>`).join('')
+          }${scored.filter(x=>!x.sc).map(x => `<tr><td>-</td><td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}</td><td colspan="6" style="text-align:left" class="bst-note">Not submitted yet</td></tr>`).join('')}</tbody></table></div>
+          <p class="bst-note">Each % is against that person's own share of the day's target. Red below 80%, yellow 80-89%, green 90%+. A dash means that area had no target for the person.</p>`;
+        ui.summary = 'Staff scorecard '+dd.date+'\n'+done.map((x,i) => (i+1)+'. '+x.a.name+' - Sales '+Math.round((x.sc.sales||0)*100)+'%, Reviews '+(x.sc.rev==null?'-':Math.round(x.sc.rev*100)+'%')+' - '+stTag[x.sc.status][0]+(x.sc.lacking.length?' (lacking: '+x.sc.lacking.join(', ')+')':'')).join('\n');
+      }
       const notOpened = dd.assigned.filter(a => !ui.seen[a.id]);
       const openedLine = notOpened.length
         ? `<p style="margin:0 0 .5rem;font-weight:600;color:#c0392b">${dd.assigned.length-notOpened.length} of ${dd.assigned.length} have opened their targets. Not yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>`
         : `<p style="margin:0 0 .5rem;font-weight:600;color:#2e7d32">All ${dd.assigned.length} have opened their targets.</p>`;
-      results = `<div class="bst-title" style="margin-top:1.25rem">Target breakdown by staff - ${staffEsc(dd.date)}</div>
+      results = `${scoreHtml}<div class="bst-title" style="margin-top:1.25rem">Target breakdown by staff - ${staffEsc(dd.date)}</div>
         ${openedLine}
-        <p class="bst-note" style="margin-top:-.5rem">Targets are the day's tracker targets split equally between staff (a Del Co station gets 20% of a normal share). Achieved comes from what each person enters on their staff link. Month-to-date counts submitted shifts only (red below 80%, yellow 80-89%, green 90%+).</p>
+        <p class="bst-note" style="margin-top:-.5rem">Targets are the day's tracker targets split equally. Achieved comes from what each person enters on their staff link. Month-to-date counts submitted shifts only (red below 80%, yellow 80-89%, green 90%+).</p>
         <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Opened target</th><th>Station</th><th>Sales target</th><th>Sales achieved</th><th>Sales %</th><th>Review target</th><th>Reviews</th><th>Reviews %</th><th>Month to date</th></tr></thead><tbody>${rr}</tbody></table></div>`;
     }
 
@@ -1115,6 +1144,10 @@
       else if (act === 'removestation'){
         const id = a.dataset.id;
         staffRosterChange(def, list => { const x = list.find(y => y.id === id); if (x) x.active = false; }, 'stations');
+      }
+      else if (act === 'copysummary'){
+        try{ navigator.clipboard.writeText(ui.summary||''); ui.msg = 'Summary copied.'; }catch(e){ ui.msg = 'Could not copy.'; }
+        renderStaffPanel(def);
       }
       else if (act === 'remind'){
         const names = ((ui.dayDoc && ui.dayDoc.assigned)||[]).filter(x => !ui.seen[x.id]).map(x => x.name).join(', ');
