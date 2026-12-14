@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v106)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v107)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -1010,11 +1010,11 @@
     renderStaffPanel(def);
   }
 
-  // Master only: wipe one day's staff entries and "opened" marks (for trial runs). A backup copy of everything
+  // Master only: wipe one day's assignment, staff entries and "opened" marks (for trial runs). A backup copy of everything
   // cleared is written first to staffhist_cleared_*, so nothing is lost. Assignment, lists and other days stay.
   async function staffClearDay(def){
     const ui = staffUI[def.id], date = ui.date, month = date.slice(0,7), stamp = Date.now();
-    let entries = 0, marks = 0;
+    let entries = 0, marks = 0, assigned = 0;
     try{
       for (const k of await window.fsListKeysWithPrefix('staffach_'+def.storageKey+'_')){
         if (!k.endsWith('_'+month)) continue;
@@ -1033,7 +1033,10 @@
         await window.fsSet(k, '');
         marks++;
       }
-      ui.msg = 'Cleared '+entries+' staff entr'+(entries === 1 ? 'y' : 'ies')+' and '+marks+' opened mark'+(marks === 1 ? '' : 's')+' for '+date+'. A backup copy was kept.';
+      // the day's assignment (names, stations, targets) - emptied, with a backup copy kept
+      const dk = staffDayKey(def, date), draw = await window.fsGetFresh(dk);
+      if (draw){ await window.fsSet('staffhist_cleared_'+dk+'_'+stamp, draw); await window.fsSet(dk, ''); assigned = 1; }
+      ui.msg = 'Cleared '+date+': '+(assigned ? 'the assignment, ' : '')+entries+' staff entr'+(entries === 1 ? 'y' : 'ies')+' and '+marks+' opened mark'+(marks === 1 ? '' : 's')+'. A backup copy was kept.';
     }catch(e){ ui.msg = 'Stopped part-way - nothing further was changed. Press Refresh and check.'; }
     await loadStaffPanel(def);
   }
@@ -1183,7 +1186,7 @@
         <div class="bst-metric"><p class="bst-metric-label">Add On promo</p><p class="bst-metric-val">${t.addOn} pcs</p></div></div>
         <p class="bst-note" style="margin-top:0">${frozenNote}</p>` : '<p class="bst-note">Targets can only be worked out for a day in the month the tracker is showing.</p>'}
       <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Working</th><th style="text-align:left">Name</th><th>Stations</th><th>Review target</th><th>Sales target</th><th>A la carte</th><th>Regular (pcs)</th><th>Add On (pcs)</th></tr></thead><tbody>${assignRows || '<tr><td colspan="8" class="bst-note">Add staff names above first.</td></tr>'}</tbody></table></div>
-      <div class="bst-flex" style="gap:10px;align-items:center;margin-top:.75rem"><button class="bst-btn" data-sact="save" ${(!t||!picked.length)?'disabled':''}>Save assignment</button>${accessLevel === 'master' ? `<button class="bst-btn" data-sact="clearday" style="color:#a32d2d;margin-left:auto">Clear ${staffEsc(ui.date)} staff entries</button>` : ''}<span class="bst-note" style="margin:0">${staffEsc(ui.msg||'')}</span></div>
+      <div class="bst-flex" style="gap:10px;align-items:center;margin-top:.75rem"><button class="bst-btn" data-sact="save" ${(!t||!picked.length)?'disabled':''}>Save assignment</button>${accessLevel === 'master' ? `<button class="bst-btn" data-sact="clearday" style="color:#a32d2d;margin-left:auto">Clear ${staffEsc(ui.date)} staff data</button>` : ''}<span class="bst-note" style="margin:0">${staffEsc(ui.msg||'')}</span></div>
       ${results}`;
 
     el.onclick = ev => {
@@ -1227,7 +1230,7 @@
       }
       else if (act === 'clearday'){
         if (accessLevel !== 'master') return;
-        if (confirm('Clear ALL staff entries and opened marks for '+ui.date+'?\n\nA backup copy is kept. Today\'s assignment, the staff list, the station list and other days are not touched.')) staffClearDay(def);
+        if (confirm('Clear the staff assignment, ALL staff entries and opened marks for '+ui.date+'?\n\nA backup copy is kept. The staff list, the station list and other days are not touched.')) staffClearDay(def);
       }
       else if (act === 'chase'){
         const names = ((ui.dayDoc && ui.dayDoc.assigned)||[]).filter(x => !(ui.achBy[x.id]||{})[ui.dayDoc.date]).map(x => x.name).join(', ');
