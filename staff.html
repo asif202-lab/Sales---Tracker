@@ -102,6 +102,8 @@
   const entrySales = (dd, e) => e.sales != null ? (+e.sales || 0)
     : (e.ala || 0) + ((e.reg || 0) * ((dd.targets && dd.targets.regPrice) || 0) + (e.addOn || 0) * ((dd.targets && dd.targets.addOnPrice) || 0)) * 1.05;
   // Month-to-date performance: only shifts the staff member has actually submitted are counted.
+  // Days saved before the VAT change hold a net share; show those with 5% VAT so they compare with POS (gross) figures.
+  const shareSales = (dd, a) => { const m = ((a.share || dd.per || {}).sales) || 0; return (dd.targets && dd.targets.salesGross != null) ? m : m * 1.05; };
   function performance(dayDocs, achMap, staffId){
     let tSales = 0, aSales = 0, tRev = 0, aRev = 0, shifts = 0;
     dayDocs.forEach(dd => {
@@ -109,7 +111,7 @@
       const e = achMap[dd.date];
       if (!a || !e) return;
       shifts++;
-      const mineS = ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
+      const mineS = shareSales(dd, a);
       tSales += mineS;
       aSales += entrySales(dd, e);
       tRev += a.reviewTarget || 0;
@@ -193,7 +195,7 @@
   }
 
   function shiftCard(d, dd, a, e){
-    const t = dd.targets || {}, p = a.share || dd.per || {};
+    const t = dd.targets || {}, p = { sales: shareSales(dd, a) };
     const stn = (a.stations && a.stations.length) ? a.stations.join(' + ') : (a.station || '');
     const label = d === TODAY ? 'Today' : 'Yesterday <span class="tag">not submitted yet</span>';
     const v = k => (e && e[k] != null ? e[k] : '');
