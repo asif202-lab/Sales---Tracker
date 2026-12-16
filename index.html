@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v109)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v112)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -898,6 +898,12 @@
   // Every save is also written once to its own permanent history key (never overwritten, never deleted).
   async function staffHistory(key, obj){ await window.fsSet('staffhist_'+key+'_'+Date.now(), JSON.stringify(obj)); }
 
+  // A person's sales target for a day. Days saved before the VAT change hold a net share; those are shown
+  // with 5% VAT added, so they compare like-for-like with the gross figures staff enter from the POS.
+  const staffShareSales = (dd, a) => {
+    const m = ((a.share || dd.per || {}).sales) || 0;
+    return (dd.targets && dd.targets.salesGross != null) ? m : m * (1 + STAFF_VAT);
+  };
   // What a staff member typed as their total sales (AED, incl. VAT, as on the POS).
   const staffEntrySales = (dd, e) => e.sales != null ? (+e.sales || 0)
     : (e.ala||0) + ((e.reg||0)*((dd.targets && dd.targets.regPrice)||0) + (e.addOn||0)*((dd.targets && dd.targets.addOnPrice)||0))*(1+STAFF_VAT); // older entries
@@ -908,7 +914,7 @@
       const a = (dd.assigned||[]).find(x=>x.id===staffId), e = achMap[dd.date];
       if (!a || !e) return;
       shifts++;
-      tS += ((a.share || dd.per) && (a.share || dd.per).sales) || 0;
+      tS += staffShareSales(dd, a);
       aS += staffEntrySales(dd, e);
       tR += a.reviewTarget || 0;
       aR += e.reviews || 0;
@@ -933,9 +939,8 @@
   // How each person did: their one sales target and their reviews target.
   function staffScore(dd, a, e){
     if (!e) return null;
-    const mine = a.share || dd.per || {};
-    const sales = staffEntrySales(dd, e);
-    const cats = [['sales','Sales', sales, mine.sales, 'aed'], ['rev','Reviews', e.reviews||0, a.reviewTarget||0, 'rev']];
+    const sales = staffEntrySales(dd, e), mineSales = staffShareSales(dd, a);
+    const cats = [['sales','Sales', sales, mineSales, 'aed'], ['rev','Reviews', e.reviews||0, a.reviewTarget||0, 'rev']];
     const r = { sales, lacking: [], byKey: {} };
     cats.forEach(([k, label, ach, tg, unit]) => {
       const g = staffGap(ach, tg, unit); r.byKey[k] = { ach, tg, unit, g };
@@ -967,6 +972,16 @@
       ui.monthDays.forEach(dd => (dd.assigned||[]).forEach(a => ids.add(a.id)));
       ui.achBy = {};
       await Promise.all([...ids].map(async id => { ui.achBy[id] = (await staffReadJSON('staffach_'+def.storageKey+'_'+id+'_'+month)) || {}; }));
+      // everything since day 1 (for the history report): every assigned day, and every person's entries
+      const allKeys = await window.fsListKeysWithPrefix('staffday_'+def.storageKey+'_');
+      ui.allDays = (await Promise.all(allKeys.map(staffReadJSON))).filter(Boolean).sort((x,y) => x.date < y.date ? -1 : 1);
+      const months = [...new Set(ui.allDays.map(d => d.date.slice(0,7)))], allIds = new Set();
+      ui.allDays.forEach(dd => (dd.assigned||[]).forEach(a => allIds.add(a.id)));
+      ui.allAch = {};
+      await Promise.all([...allIds].flatMap(id => months.map(async m => {
+        const o = (await staffReadJSON('staffach_'+def.storageKey+'_'+id+'_'+m)) || {};
+        ui.allAch[id] = Object.assign(ui.allAch[id] || {}, o);
+      })));
       ui.draft = { sel:{}, station:{}, rev:{} };
       if (ui.dayDoc) (ui.dayDoc.assigned||[]).forEach(a => { ui.draft.sel[a.id]=true; ui.draft.station[a.id]=staffStns(a).slice(); ui.draft.rev[a.id]=a.reviewTarget; });
       ui.loaded = true;
@@ -1059,17 +1074,83 @@
     await loadStaffPanel(def);
   }
 
+  // ---- Staff report page: only the SBDG login and master (Asif) can open it; management cannot. ----
+  const staffReportAllowed = () => accessLevel === 'master' || accessLevel === 'outlet';
+  const staffAddDays = (iso, n) => { const d = new Date(iso+'T12:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+  const staffNiceDate = iso => new Date(iso+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+  function staffRange(ui){
+    const today = ymdLocal(), r = ui.rpt;
+    let from, to;
+    if (r.mode === 'yesterday'){ from = to = staffAddDays(today, -1); }
+    else if (r.mode === 'month'){ from = today.slice(0,8)+'01'; to = today; }
+    else { from = r.from || today.slice(0,8)+'01'; to = r.to || today; }
+    if (from > to){ const x = from; from = to; to = x; }
+    return { from, to, today };
+  }
+  function staffReportPage(def, ui, tabs){
+    const { from, to, today } = staffRange(ui), aedf = v => fmtAED(v), tot = {}, list = [];
+    (ui.allDays || []).filter(dd => dd.date >= from && dd.date <= to).forEach(dd => (dd.assigned||[]).forEach(a => {
+      const e = ((ui.allAch||{})[a.id]||{})[dd.date], mine = staffShareSales(dd, a);
+      const T = tot[a.id] = tot[a.id] || { id:a.id, name:a.name, shifts:0, miss:0, tS:0, aS:0, tR:0, aR:0 };
+      T.name = a.name;
+      if (e){ T.shifts++; T.tS += mine; T.aS += staffEntrySales(dd, e); T.tR += a.reviewTarget||0; T.aR += e.reviews||0; }
+      else if (dd.date < today) T.miss++;
+      list.push({ dd, a, e, mine });
+    }));
+    const pct = (a, t) => t > 0 ? Math.min(a/t, 1) : null;  // beating a target still reads 100%
+    const people = Object.values(tot).sort((x,y) => (y.tS ? y.aS/y.tS : -1) - (x.tS ? x.aS/x.tS : -1));
+    const q = v => '"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+    const csvRows = list.slice().sort((x,y) => x.dd.date < y.dd.date ? -1 : (x.dd.date > y.dd.date ? 1 : x.a.name.localeCompare(y.a.name)));
+    ui.csv = ['Date,Staff,Stations,Sales target (AED incl VAT),Sales achieved (AED),Sales vs target (AED),Review target,Reviews achieved,Reviews vs target'].concat(csvRows.map(r => {
+      const sales = r.e ? Math.round(staffEntrySales(r.dd, r.e)) : '', rt = r.a.reviewTarget||0;
+      return [r.dd.date, q(r.a.name), q(staffStns(r.a).join(' + ')), Math.round(r.mine), sales, r.e ? Math.round(sales - r.mine) : '', rt, r.e ? (r.e.reviews||0) : '', r.e ? ((r.e.reviews||0) - rt) : ''].join(',');
+    })).join('\n');
+    const btn = (m, label) => `<button class="bst-btn" data-sact="rng" data-m="${m}" style="${ui.rpt.mode===m ? 'background:#1f4e79;color:#fff;font-weight:700' : ''}">${label}</button>`;
+    const filters = `<div class="bst-flex" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:.5rem">${btn('yesterday','Yesterday')}${btn('month','This month')}${btn('custom','Date range')}
+        <input type="date" id="bst-rpt-from-${def.id}" value="${staffEsc(from)}"> <span class="bst-note" style="margin:0">to</span> <input type="date" id="bst-rpt-to-${def.id}" value="${staffEsc(to)}">
+        <button class="bst-btn" data-sact="rngapply">Show</button></div>
+        <p class="bst-note" style="margin-top:0">Showing ${from === to ? staffEsc(staffNiceDate(from)) : staffEsc(staffNiceDate(from))+' to '+staffEsc(staffNiceDate(to))}. <a href="#" data-sact="csv">Download this range (CSV)</a></p>`;
+    const head = `<div class="bst-title">Staff report</div>${tabs}${filters}`;
+    const note = `<p class="bst-note">% = everything achieved &divide; everything targeted over the shifts entered (100% means met or beaten). Missed = past days assigned with no entry. Click a name for their day-by-day.</p>`;
+    const sel = ui.rpt.staffId && tot[ui.rpt.staffId];
+    if (sel){
+      const T = sel, mine = list.filter(r => r.a.id === T.id).sort((x,y) => x.dd.date < y.dd.date ? -1 : 1);
+      const rowsHtml = mine.map(r => {
+        const sales = r.e ? staffEntrySales(r.dd, r.e) : null;
+        const none = r.dd.date < today ? '<span style="color:#c0392b;font-weight:700">No entry</span>' : '<span class="bst-note" style="margin:0">Not yet</span>';
+        return `<tr${!r.e && r.dd.date < today ? ' style="background:#fdecea"' : ''}><td>${staffEsc(staffNiceDate(r.dd.date))}</td><td>${staffEsc(staffStns(r.a).join(', ')||'-')}</td><td>${aedf(r.mine)}</td>
+          <td>${r.e ? aedf(sales) : '-'}</td><td>${r.e ? staffVs(sales, r.mine, 'aed') : none}</td>
+          <td>${r.a.reviewTarget||0}</td><td>${r.e ? (r.e.reviews||0) : '-'}</td><td>${r.e ? staffVs(r.e.reviews||0, r.a.reviewTarget||0, 'rev') : '-'}</td></tr>`;
+      }).join('');
+      return `${head}
+        <p style="margin:.25rem 0 .5rem"><a href="#" data-sact="rback">&larr; All staff</a></p>
+        <div class="bst-title" style="font-size:16px">${staffEsc(T.name)} ${T.shifts ? staffBadge(pct(T.aS,T.tS)) : ''} <span class="bst-note" style="margin:0 0 0 6px">sales</span> ${T.shifts && T.tR ? staffBadge(pct(T.aR,T.tR)) : ''} <span class="bst-note" style="margin:0 0 0 6px">reviews</span></div>
+        <p class="bst-note" style="margin-top:0">${T.shifts} shift${T.shifts===1?'':'s'} entered${T.miss ? ', <span style="color:#c0392b;font-weight:600">'+T.miss+' missed</span>' : ''}${T.shifts ? ' &middot; sales '+aedf(T.aS)+' of '+aedf(T.tS)+' &middot; reviews '+T.aR+' of '+T.tR : ''}</p>
+        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Date</th><th>Stations</th><th>Sales target (incl. VAT)</th><th>Sales achieved</th><th>Result</th><th>Review target</th><th>Reviews achieved</th><th>Result</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>${note}`;
+    }
+    const rows = people.map(T => `<tr><td style="text-align:left;font-weight:600"><a href="#" data-sact="rstaff" data-id="${staffEsc(T.id)}">${staffEsc(T.name)}</a></td>
+      <td>${T.shifts ? staffBadge(pct(T.aS,T.tS)) : '-'}</td><td>${T.shifts && T.tR ? staffBadge(pct(T.aR,T.tR)) : '-'}</td><td>${T.shifts}</td><td>${T.miss ? `<span style="color:#c0392b;font-weight:600">${T.miss}</span>` : '0'}</td>
+      <td>${T.shifts ? aedf(T.aS)+' of '+aedf(T.tS) : '-'}</td><td>${T.shifts ? T.aR+' of '+T.tR : '-'}</td></tr>`).join('');
+    return `${head}
+      ${people.length ? `<div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Sales %</th><th>Reviews %</th><th>Shifts entered</th><th>Missed</th><th>Sales (achieved of target)</th><th>Reviews (achieved of target)</th></tr></thead><tbody>${rows}</tbody></table></div>${note}` : '<p class="bst-note">No staff were assigned in this period.</p>'}`;
+  }
+
   function renderStaffPanel(def){
     const el = document.getElementById('bst-staff-panel-'+def.id);
     if (!el) return;
     let ui = staffUI[def.id];
     if (!ui){
-      ui = staffUI[def.id] = { date: ymdLocal(), roster:[], stations:[], seen:{}, dayDoc:null, monthDays:[], achBy:{}, draft:{sel:{},station:{},rev:{}}, loaded:false, loading:false, error:null, msg:'' };
+      ui = staffUI[def.id] = { date: ymdLocal(), roster:[], stations:[], seen:{}, dayDoc:null, monthDays:[], achBy:{}, draft:{sel:{},station:{},rev:{}}, loaded:false, loading:false, error:null, msg:'', view:'setup', rpt:{ mode:'month', from:'', to:'', staffId:null } };
       loadStaffPanel(def);
       return;
     }
     if (def.kind !== 'simple'){ el.innerHTML = '<div class="bst-title">Staff tracker (trial)</div><p class="bst-note">Not available for this outlet format.</p>'; return; }
     const link = new URL('staff.html?o='+def.storageKey, location.href).href;
+    const canReport = staffReportAllowed();
+    if (!canReport) ui.view = 'setup';
+    const reportView = canReport && ui.view === 'report';
+    const tabBtn = (v, label) => `<button class="bst-btn" data-sact="view" data-v="${v}" style="${ui.view===v ? 'background:#1f4e79;color:#fff;font-weight:700' : ''}">${label}</button>`;
+    const tabs = canReport ? `<div class="bst-flex" style="gap:8px;margin:.25rem 0 .75rem">${tabBtn('setup','Daily setup')}${tabBtn('report','Staff report')}</div>` : '';
     const active = ui.roster.filter(r => r.active !== false);
     const picked = active.filter(r => ui.draft.sel[r.id]);
     const live = staffDayTargets(def, ui.date);
@@ -1109,7 +1190,7 @@
       const scored = dd.assigned.map(a => ({ a, sc: staffScore(dd, a, entryOf(a)), sn: ui.seen[a.id] }));
       const order = scored.filter(x => x.sc).sort((x,y) => y.sc.rank - x.sc.rank).concat(scored.filter(x => !x.sc));
       const vcell = (x, k) => { const c = x.sc.byKey[k]; return `<td>${staffVs(c.ach, c.tg, c.unit, c.g)}</td>`; };
-      const shareOf = x => (x.a.share || dd.per || {}).sales;
+      const shareOf = x => staffShareSales(dd, x.a);
       const rows = order.map(x => {
         const opened = x.sn ? `<span style="color:#2e7d32;font-weight:600">&#10003; ${staffEsc(hm(x.sn.at))}</span>` : '<span style="color:#c0392b;font-weight:600">Not opened</span>';
         const head = `<td style="text-align:left;font-weight:600">${staffEsc(x.a.name)}</td><td>${staffEsc(staffStns(x.a).join(', ')||'-')}</td><td>${opened}</td>`;
@@ -1125,8 +1206,9 @@
     }
 
     const frozenNote = ui.dayDoc ? `Targets for this day were fixed when you saved at ${new Date(ui.dayDoc.savedAt).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}. <a href="#" data-sact="recalc">Recalculate from the tracker</a>` : 'Targets update from the tracker until you save.';
-    el.innerHTML = `
+    el.innerHTML = reportView ? staffReportPage(def, ui, tabs) : `
       <div class="bst-title">Staff tracker (trial) <button class="bst-btn" data-sact="refresh" style="margin-left:8px;padding:3px 12px">Refresh</button></div>
+      ${tabs}
       <p class="bst-note" style="margin-top:-.5rem">Staff open their own link, pick their name and see their station and their one sales target (day target + 5% VAT, shared equally). Their entries stay in this staff tracker only. The main tracker numbers are still entered by you in the daily table. Everything saved here is also kept in a permanent history and is never deleted. A station named "Del Co" gets 25% of a normal share; the others share the rest.</p>
       <div class="bst-flex" style="gap:8px;margin-bottom:.75rem;align-items:center"><span class="bst-note" style="margin:0">Staff link</span><input type="text" readonly value="${staffEsc(link)}" style="flex:1;min-width:200px;font-size:12px"><button class="bst-btn" data-sact="copy">Copy</button></div>
       ${followUp}
@@ -1185,6 +1267,23 @@
       else if (act === 'removestation'){
         const id = a.dataset.id;
         staffRosterChange(def, list => { const x = list.find(y => y.id === id); if (x) x.active = false; }, 'stations');
+      }
+      else if (act === 'view'){ if (!staffReportAllowed()) return; ui.view = a.dataset.v; renderStaffPanel(def); }
+      else if (act === 'rng'){ if (!staffReportAllowed()) return; ui.rpt.mode = a.dataset.m; ui.rpt.staffId = ui.rpt.staffId; renderStaffPanel(def); }
+      else if (act === 'rngapply'){
+        if (!staffReportAllowed()) return;
+        const f = document.getElementById('bst-rpt-from-'+def.id).value, t2 = document.getElementById('bst-rpt-to-'+def.id).value;
+        if (f && t2){ ui.rpt.mode = 'custom'; ui.rpt.from = f; ui.rpt.to = t2; }
+        renderStaffPanel(def);
+      }
+      else if (act === 'rstaff'){ if (!staffReportAllowed()) return; ui.rpt.staffId = a.dataset.id; renderStaffPanel(def); }
+      else if (act === 'rback'){ ui.rpt.staffId = null; renderStaffPanel(def); }
+      else if (act === 'csv'){
+        if (!staffReportAllowed()) return;
+        try{
+          const blob = new Blob(['\ufeff'+(ui.csv||'')], { type:'text/csv;charset=utf-8' }), u = URL.createObjectURL(blob), l = document.createElement('a');
+          l.href = u; l.download = 'staff-report-'+def.storageKey+'-'+ymdLocal()+'.csv'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000);
+        }catch(e){ ui.msg = 'Could not create the file.'; renderStaffPanel(def); }
       }
       else if (act === 'copysummary'){
         try{ navigator.clipboard.writeText(ui.summary||''); ui.msg = 'Summary copied.'; }catch(e){ ui.msg = 'Could not copy.'; }
