@@ -48,7 +48,7 @@
   <a id="bst-contact-banner" href="#" target="_blank" style="display:block;background:#1F4E78;color:#fff;padding:8px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer">
     Managed by Asif — click here to reach out for access or any queries.
   </a>
-  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v112)</span></h2>
+  <h2 style="font-size:22px;font-weight:500;margin:0 0 1rem">Sales and promo target tracker <span style="font-size:11px;color:#999;font-weight:400">(build: staff-v113)</span></h2>
 
   <div class="bst-card" id="bst-landing-gate">
     <div class="bst-title">Enter your password</div>
@@ -933,8 +933,9 @@
   function staffVs(ach, tg, unit, gOverride){
     const g = gOverride || staffGap(ach, tg, unit);
     if (!g) return '<span class="bst-note" style="margin:0">-</span>';
-    if (g.met) return '<span style="color:#2e7d32;font-weight:600">Achieved'+(g.over > 0 ? ' <span style="font-weight:400">(+'+(unit === 'aed' ? 'AED '+g.over.toLocaleString('en-US') : g.over)+')</span>' : '')+'</span>';
-    return '<span style="color:'+(g.ratio < 0.8 ? '#c0392b' : '#c28a00')+';font-weight:600">'+staffEsc(staffFmtShort(g, unit))+'</span>';
+    const amt = n => (unit === 'aed' ? 'AED '+n.toLocaleString('en-US') : String(n));
+    if (g.met) return '<span style="color:#2e7d32;font-weight:600">Achieved'+(g.over > 0 ? ' +'+staffEsc(amt(g.over)) : '')+'</span>';
+    return '<span style="color:'+(g.ratio < 0.8 ? '#c0392b' : '#c28a00')+';font-weight:600">-'+staffEsc(amt(g.short))+'</span>';
   }
   // How each person did: their one sales target and their reviews target.
   function staffScore(dd, a, e){
@@ -1125,14 +1126,19 @@
       return `${head}
         <p style="margin:.25rem 0 .5rem"><a href="#" data-sact="rback">&larr; All staff</a></p>
         <div class="bst-title" style="font-size:16px">${staffEsc(T.name)} ${T.shifts ? staffBadge(pct(T.aS,T.tS)) : ''} <span class="bst-note" style="margin:0 0 0 6px">sales</span> ${T.shifts && T.tR ? staffBadge(pct(T.aR,T.tR)) : ''} <span class="bst-note" style="margin:0 0 0 6px">reviews</span></div>
-        <p class="bst-note" style="margin-top:0">${T.shifts} shift${T.shifts===1?'':'s'} entered${T.miss ? ', <span style="color:#c0392b;font-weight:600">'+T.miss+' missed</span>' : ''}${T.shifts ? ' &middot; sales '+aedf(T.aS)+' of '+aedf(T.tS)+' &middot; reviews '+T.aR+' of '+T.tR : ''}</p>
+        <p class="bst-note" style="margin-top:0">${T.shifts} shift${T.shifts===1?'':'s'} entered${T.miss ? ', <span style="color:#c0392b;font-weight:600">'+T.miss+' missed</span>' : ''}${T.shifts ? ' &middot; sales: '+staffVs(T.aS, T.tS, 'aed')+' &middot; reviews: '+(T.tR ? staffVs(T.aR, T.tR, 'rev') : '-') : ''}</p>
         <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th>Date</th><th>Stations</th><th>Sales target (incl. VAT)</th><th>Sales achieved</th><th>Result</th><th>Review target</th><th>Reviews achieved</th><th>Result</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>${note}`;
     }
     const rows = people.map(T => `<tr><td style="text-align:left;font-weight:600"><a href="#" data-sact="rstaff" data-id="${staffEsc(T.id)}">${staffEsc(T.name)}</a></td>
       <td>${T.shifts ? staffBadge(pct(T.aS,T.tS)) : '-'}</td><td>${T.shifts && T.tR ? staffBadge(pct(T.aR,T.tR)) : '-'}</td><td>${T.shifts}</td><td>${T.miss ? `<span style="color:#c0392b;font-weight:600">${T.miss}</span>` : '0'}</td>
-      <td>${T.shifts ? aedf(T.aS)+' of '+aedf(T.tS) : '-'}</td><td>${T.shifts ? T.aR+' of '+T.tR : '-'}</td></tr>`).join('');
+      <td>${T.shifts ? staffVs(T.aS, T.tS, 'aed') : '-'}</td><td>${T.shifts ? staffVs(T.aR, T.tR, 'rev') : '-'}</td></tr>`).join('');
+    // team total: the sum of everyone's targets vs the sum of everything achieved, so if every person achieved, the total is achieved too
+    const G = people.reduce((g, T) => ({ shifts:g.shifts+T.shifts, miss:g.miss+T.miss, tS:g.tS+T.tS, aS:g.aS+T.aS, tR:g.tR+T.tR, aR:g.aR+T.aR }), { shifts:0, miss:0, tS:0, aS:0, tR:0, aR:0 });
+    const totalRow = people.length > 1 ? `<tr style="border-top:2px solid #1f4e79;font-weight:700"><td style="text-align:left">Team total</td>
+      <td>${G.shifts ? staffBadge(pct(G.aS,G.tS)) : '-'}</td><td>${G.shifts && G.tR ? staffBadge(pct(G.aR,G.tR)) : '-'}</td><td>${G.shifts}</td><td>${G.miss ? `<span style="color:#c0392b">${G.miss}</span>` : '0'}</td>
+      <td>${G.shifts ? staffVs(G.aS, G.tS, 'aed') : '-'}</td><td>${G.shifts ? staffVs(G.aR, G.tR, 'rev') : '-'}</td></tr>` : '';
     return `${head}
-      ${people.length ? `<div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Sales %</th><th>Reviews %</th><th>Shifts entered</th><th>Missed</th><th>Sales (achieved of target)</th><th>Reviews (achieved of target)</th></tr></thead><tbody>${rows}</tbody></table></div>${note}` : '<p class="bst-note">No staff were assigned in this period.</p>'}`;
+      ${people.length ? `<div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Sales %</th><th>Reviews %</th><th>Shifts entered</th><th>Missed</th><th>Sales result</th><th>Reviews result</th></tr></thead><tbody>${rows}${totalRow}</tbody></table></div>${note}` : '<p class="bst-note">No staff were assigned in this period.</p>'}`;
   }
 
   function renderStaffPanel(def){
@@ -1198,10 +1204,14 @@
         return `<tr>${head}<td>${aed(shareOf(x))}</td>${vcell(x,'sales')}${vcell(x,'rev')}</tr>`;
       }).join('');
       const notOpened = dd.assigned.filter(a => !ui.seen[a.id]);
+      const doneP = order.filter(x => x.sc);
+      const tTar = doneP.reduce((n,x) => n + shareOf(x), 0), tAch = doneP.reduce((n,x) => n + x.sc.sales, 0);
+      const tRTar = doneP.reduce((n,x) => n + (x.a.reviewTarget||0), 0), tRAch = doneP.reduce((n,x) => n + (x.sc.byKey.rev.ach||0), 0);
+      const totalRowD = doneP.length > 1 ? `<tr style="border-top:2px solid #1f4e79;font-weight:700"><td style="text-align:left">Team total</td><td></td><td></td><td>${aed(tTar)}</td><td>${staffVs(tAch, tTar, 'aed')}</td><td>${tRTar ? staffVs(tRAch, tRTar, 'rev') : '-'}</td></tr>` : '';
       ui.summary = 'Staff report '+dd.date+'\n'+order.map(x => x.a.name+' - '+(x.sc ? (x.sc.lacking.length ? 'short: '+x.sc.lacking.join(', ') : 'all targets achieved') : 'NO ENTRY')).join('\n');
       results = `<div class="bst-title" style="margin-top:1.25rem">Staff report - ${staffEsc(dd.date)} <a href="#" data-sact="copysummary" style="font-size:13px;font-weight:400;margin-left:8px">Copy summary</a></div>
         ${notOpened.length ? `<p style="margin:0 0 .5rem;color:#c0392b;font-weight:600">Not opened their target yet: ${notOpened.map(a=>staffEsc(a.name)).join(', ')}. <a href="#" data-sact="remind" style="font-weight:400">Copy reminder message</a></p>` : ''}
-        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Stations</th><th>Opened</th><th>Sales target</th><th>Sales</th><th>Reviews</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="bst-scroll"><table class="bst-tbl"><thead><tr><th style="text-align:left">Staff</th><th>Stations</th><th>Opened</th><th>Sales target</th><th>Sales</th><th>Reviews</th></tr></thead><tbody>${rows}${totalRowD}</tbody></table></div>
         <p class="bst-note">Sales target = the day's tracker target plus 5% VAT, shared between staff. Achieved = target met or beaten; otherwise it shows how much is short.</p>`;
     }
 
